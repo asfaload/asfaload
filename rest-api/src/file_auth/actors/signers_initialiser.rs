@@ -29,16 +29,15 @@ pub struct InitialiseSignersResult {
     pub project_path: NormalisedPaths,
     pub required_signers: Vec<String>,
     pub signers_file_path: NormalisedPaths,
-    pub history_file_path: NormalisedPaths,
     pub request_id: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct CleanupSignersRequest {
     pub signers_file_path: NormalisedPaths,
-    /// `None` when cleaning up after a failed update (the history file
+    /// `None` when cleaning up after a failed update (the project dir
     /// already existed and must not be removed).
-    pub history_file_path: Option<NormalisedPaths>,
+    pub project_dir: Option<NormalisedPaths>,
     pub pending_dir: NormalisedPaths,
     pub request_id: String,
 }
@@ -244,7 +243,6 @@ impl Message<InitialiseSignersRequest> for SignersInitialiser {
             project_path: project_normalised_paths,
             required_signers,
             signers_file_path: signers_updated_normalised_paths,
-            history_file_path: history_normalised_paths,
             request_id: msg.request_id,
         })
     }
@@ -405,24 +403,12 @@ impl Message<CleanupSignersRequest> for SignersInitialiser {
         tracing::info!(
             request_id = %msg.request_id,
             signers_file_path = %msg.signers_file_path,
-            history_file_path = ?msg.history_file_path,
+            project_dir = ?msg.project_dir,
             pending_dir = %msg.pending_dir,
             "Cleaning up signers files"
         );
 
         let mut had_error = false;
-
-        if let Some(ref history_file_path) = msg.history_file_path
-            && let Err(e) = tokio::fs::remove_file(history_file_path).await
-        {
-            had_error = true;
-            tracing::warn!(
-                request_id = %msg.request_id,
-                path = %history_file_path,
-                error = %e,
-                "Failed to remove history file during cleanup"
-            );
-        }
 
         if let Err(e) = tokio::fs::remove_dir_all(&msg.pending_dir).await {
             had_error = true;
@@ -431,6 +417,19 @@ impl Message<CleanupSignersRequest> for SignersInitialiser {
                 path = %msg.pending_dir,
                 error = %e,
                 "Failed to remove pending directory during cleanup"
+            );
+        }
+
+        // A left-over project dir blocks later registrations of the project.
+        if let Some(ref project_dir) = msg.project_dir
+            && let Err(e) = tokio::fs::remove_dir_all(project_dir).await
+        {
+            had_error = true;
+            tracing::warn!(
+                request_id = %msg.request_id,
+                path = %project_dir,
+                error = %e,
+                "Failed to remove project directory during cleanup"
             );
         }
 
@@ -546,17 +545,15 @@ mod tests {
         let signers_pending_dir = project_dir.join("asfaload.signers.pending");
         assert!(signers_pending_dir.exists());
         assert!(init_result.signers_file_path.absolute_path().exists());
-        assert!(init_result.history_file_path.absolute_path().exists());
+        let history_file_path = project_dir.join(SIGNERS_HISTORY_FILE);
+        assert!(history_file_path.exists());
 
         // Verify metadata file was created
         let metadata_path = metadata_path_for(init_result.signers_file_path.absolute_path())
             .expect("Failed to build metadata path");
         assert!(metadata_path.exists(), "metadata file should exist");
 
-        let history_content =
-            tokio::fs::read_to_string(&init_result.history_file_path.absolute_path())
-                .await
-                .unwrap();
+        let history_content = tokio::fs::read_to_string(&history_file_path).await.unwrap();
         let history =
             HistoryFile::from_json(&history_content).expect("History file should be valid JSON");
         assert!(

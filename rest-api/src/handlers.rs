@@ -185,7 +185,7 @@ pub async fn register_repo_handler(
                 let cleanup_request =
                     crate::file_auth::actors::signers_initialiser::CleanupSignersRequest {
                         signers_file_path: init_result.signers_file_path.clone(),
-                        history_file_path: Some(init_result.history_file_path.clone()),
+                        project_dir: Some(init_result.project_path.clone()),
                         pending_dir,
                         request_id: request_id.to_string(),
                     };
@@ -374,7 +374,7 @@ pub async fn update_signers_handler(
                 let cleanup_request =
                     crate::file_auth::actors::signers_initialiser::CleanupSignersRequest {
                         signers_file_path: propose_result.project_path.clone(),
-                        history_file_path: None,
+                        project_dir: None,
                         pending_dir,
                         request_id: request_id.to_string(),
                     };

@@ -1137,6 +1137,129 @@ pub mod test_utils_tests {
         Ok(())
     }
 
+    /// An artifact signer can use an OpenSSH ed25519 key to register a repo
+    /// that also has asfaload keys. The published signers file can hold the
+    /// ssh key in asfaload or ssh format.
+    #[tokio::test]
+    async fn test_register_repo_with_ssh_key() -> Result<(), anyhow::Error> {
+        use features_lib::{
+            AsfaloadPublicKeyTrait, AsfaloadPublicKeys, AsfaloadSecretKeyTrait, AsfaloadSecretKeys,
+        };
+        use httpmock::Method;
+        use rest_api_types::RegisterRepoResponse;
+        use std::collections::HashSet;
+
+        let temp_dir = TempDir::new()?;
+        let git_repo_path = temp_dir.path().join("git_repo");
+        init_git_repo(&git_repo_path)?;
+
+        // Passwordless OpenSSH ed25519 keypair fixture.
+        let ssh_key_path = test_helpers::fixtures_dir().join("git_signing_key");
+        let secret_key = AsfaloadSecretKeys::from_file(&ssh_key_path, "")?;
+        let ssh_pub_line = std::fs::read_to_string(ssh_key_path.with_extension("pub"))?
+            .trim()
+            .to_string();
+        let public_key = AsfaloadPublicKeys::from_base64(&ssh_pub_line)?;
+
+        let test_keys = test_helpers::TestKeys::new(2);
+        let other_public_keys = [
+            test_keys.pub_key(0).unwrap().clone(),
+            test_keys.pub_key(1).unwrap().clone(),
+        ];
+
+        let signers_config = signers_file_types::SignersConfig::with_artifact_signers_only(
+            1,
+            (
+                vec![
+                    other_public_keys[0].clone(),
+                    public_key.clone(),
+                    other_public_keys[1].clone(),
+                ],
+                1,
+            ),
+        )?;
+        let asfaload_signers_json = serde_json::to_string_pretty(&signers_config)?;
+        let ssh_signers_json =
+            asfaload_signers_json.replace(&public_key.to_base64(), &ssh_pub_line);
+        assert!(ssh_signers_json.contains(&ssh_pub_line));
+
+        let port = get_random_port().await?;
+        let config = build_test_config(&git_repo_path, port);
+        let config_clone = config.clone();
+        let server_handle = tokio::spawn(async move { run_server(&config_clone).await });
+        wait_for_server(&config, None).await?;
+
+        let mock_server = httpmock::MockServer::start();
+        let cases = [
+            ("asfaload", asfaload_signers_json),
+            ("ssh", ssh_signers_json),
+        ];
+        for (format, signers_json) in cases {
+            let signers_path = format!("/owner/repo_{format}/main/signers.json");
+            let signers_json_clone = signers_json.clone();
+            let mock = mock_server.mock(|when, then| {
+                when.method(Method::GET).path(signers_path.clone());
+                then.status(200)
+                    .header("Content-Type", "application/json")
+                    .body(signers_json_clone);
+            });
+            let signers_url = format!("{}{}", mock_server.url(""), signers_path);
+
+            let (metadata, metadata_signature) =
+                crate::metadata_and_signature_for(&signers_url, &signers_json, &secret_key)?;
+            let request_body = RegisterRepoRequest {
+                signers_file_url: signers_url,
+                public_key: public_key.to_base64(),
+                signature: signature_for_sha(signers_json.as_bytes(), &secret_key)?,
+                metadata,
+                metadata_signature,
+            };
+            let payload_string = serde_json::to_string(&request_body)?;
+            let TestAuthHeaders {
+                timestamp,
+                nonce,
+                signature: auth_signature,
+                public_key: auth_public_key,
+            } = create_auth_headers_with_key(&secret_key, &payload_string).await;
+
+            let response = reqwest::Client::new()
+                .post(format!("http://localhost:{}/v1/register_repo", port))
+                .header(HEADER_TIMESTAMP, timestamp)
+                .header(HEADER_NONCE, nonce)
+                .header(HEADER_SIGNATURE, auth_signature)
+                .header(HEADER_PUBLIC_KEY, auth_public_key)
+                .json(&request_body)
+                .send()
+                .await?;
+
+            let status = response.status();
+            let body = response.text().await?;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{format} signers file: unexpected response {body}"
+            );
+            let response_body: RegisterRepoResponse = serde_json::from_str(&body)?;
+            assert_eq!(
+                response_body.message,
+                "Project registered successfully. Collect signatures to activate.",
+                "{format} signers file"
+            );
+            // The ssh key signed with the registration, so only the asfaload
+            // keys are still missing.
+            let required_signers: HashSet<String> =
+                response_body.required_signers.into_iter().collect();
+            let expected_signers: HashSet<String> =
+                other_public_keys.iter().map(|k| k.to_base64()).collect();
+            assert_eq!(required_signers, expected_signers, "{format} signers file");
+            mock.assert();
+        }
+
+        server_handle.abort();
+
+        Ok(())
+    }
+
     #[tokio::test]
     async fn test_register_repo_success_without_immediate_activation() -> Result<(), anyhow::Error>
     {

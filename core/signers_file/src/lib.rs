@@ -1148,6 +1148,36 @@ mod tests {
         assert_metadata_file_valid(dir_path, false);
         Ok(())
     }
+
+    #[test]
+    fn test_is_valid_signer_for_signer_init() -> Result<()> {
+        let test_keys = TestKeys::new(5);
+        let key = |i: usize| test_keys.pub_key(i).unwrap().clone();
+        let config = SignersConfig::with_keys(
+            1,
+            (vec![key(0)], 1),
+            Some((vec![key(1)], 1)),
+            Some((vec![key(2)], 1)),
+            Some((vec![key(3)], 1)),
+        )?;
+
+        let cases = [
+            ("artifact signer", 0, true),
+            ("admin key", 1, true),
+            ("master key", 2, true),
+            ("revocation key", 3, true),
+            ("key not in signers file", 4, false),
+        ];
+        for (role, key_index, expected_valid) in cases {
+            let result = is_valid_signer_for_signer_init(&key(key_index), &config);
+            match (expected_valid, result) {
+                (true, Ok(())) | (false, Err(SignersFileError::InvalidSigner(_))) => {}
+                (_, result) => panic!("unexpected result for {role}: {result:?}"),
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn test_initialize_signers_file_with_one_signer() -> Result<()> {
         let temp_dir = TempDir::new().unwrap();

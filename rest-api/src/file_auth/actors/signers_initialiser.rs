@@ -145,59 +145,66 @@ impl Message<InitialiseSignersRequest> for SignersInitialiser {
             ))
         })?;
 
-        // Use initialize_signers_file from signers_file crate to create the
-        // pending signers directory, write the signers file, and metadata.
-        let dir = project_dir.clone();
-        let json = msg.signers_info.json();
-        let meta_json = msg.metadata_info.json();
-        let pubkey = msg.pubkey.clone();
-        tokio::task::spawn_blocking(move || {
-            signers_file::initialize_signers_file(&dir, &json, meta_json, &pubkey)
-        })
-        .await??;
-
-        // Record the client-provided signatures
-        let signature_with_state = {
-            let signers_path = signers_normalised_paths.absolute_path().to_path_buf();
-            let signature = msg.signers_signature.clone();
-            let metadata_signature = msg.metadata_signature.clone();
+        // A left-over project dir blocks later registrations of the project,
+        // so it is removed if any of the next steps fails.
+        let project_dir = project_dir.to_path_buf();
+        let request_id = msg.request_id.clone();
+        let result = async {
+            // Use initialize_signers_file from signers_file crate to create the
+            // pending signers directory, write the signers file, and metadata.
+            let dir = project_dir.clone();
+            let json = msg.signers_info.json();
+            let meta_json = msg.metadata_info.json();
             let pubkey = msg.pubkey.clone();
             tokio::task::spawn_blocking(move || {
-                signers_file::sign_signers_and_metadata_file(
-                    &signers_path,
-                    &signature,
-                    &pubkey,
-                    &metadata_signature,
-                )
+                signers_file::initialize_signers_file(&dir, &json, meta_json, &pubkey)
             })
-            .await??
-        };
+            .await??;
 
-        // Write the history file (initialize_signers_file does not create this)
-        let history_json = HistoryFile::new().to_json()?;
-        tokio::fs::write(&history_normalised_paths, history_json)
-            .await
-            .map_err(|e| {
-                tracing::error!(
-                    request_id = %msg.request_id,
-                    error = %e,
-                    path = %history_normalised_paths,
-                    "Failed to write history file"
-                );
-                ApiError::FileWriteFailed(format!(
-                    "Failed to write history file {}: {}",
-                    history_normalised_paths, e
-                ))
-            })?;
+            // Record the client-provided signatures
+            let signature_with_state = {
+                let signers_path = signers_normalised_paths.absolute_path().to_path_buf();
+                let signature = msg.signers_signature.clone();
+                let metadata_signature = msg.metadata_signature.clone();
+                let pubkey = msg.pubkey.clone();
+                tokio::task::spawn_blocking(move || {
+                    signers_file::sign_signers_and_metadata_file(
+                        &signers_path,
+                        &signature,
+                        &pubkey,
+                        &metadata_signature,
+                    )
+                })
+                .await??
+            };
 
-        tracing::debug!(
-            request_id = %msg.request_id,
-            file_path = %history_normalised_paths,
-            "Wrote history file to disk"
-        );
+            // Write the history file (initialize_signers_file does not create this)
+            let history_json = HistoryFile::new().to_json()?;
+            tokio::fs::write(&history_normalised_paths, history_json)
+                .await
+                .map_err(|e| {
+                    tracing::error!(
+                        request_id = %msg.request_id,
+                        error = %e,
+                        path = %history_normalised_paths,
+                        "Failed to write history file"
+                    );
+                    ApiError::FileWriteFailed(format!(
+                        "Failed to write history file {}: {}",
+                        history_normalised_paths, e
+                    ))
+                })?;
 
-        let (required_signers, signers_updated_normalised_paths): (Vec<String>, NormalisedPaths) =
-            if signature_with_state.is_complete() {
+            tracing::debug!(
+                request_id = %msg.request_id,
+                file_path = %history_normalised_paths,
+                "Wrote history file to disk"
+            );
+
+            let (required_signers, signers_updated_normalised_paths): (
+                Vec<String>,
+                NormalisedPaths,
+            ) = if signature_with_state.is_complete() {
                 // If the signature is complete, the signers file has been activated, hence renamed
                 // dropping the pending suffix
                 let signers_file_path = project_normalised_paths
@@ -232,19 +239,34 @@ impl Message<InitialiseSignersRequest> for SignersInitialiser {
                 (missing_signers, signers_normalised_paths)
             };
 
-        tracing::info!(
-            request_id = %msg.request_id,
-            project_id = %project_id,
-            required_signers_count = required_signers.len(),
-            "Successfully initialised signers"
-        );
+            tracing::info!(
+                request_id = %msg.request_id,
+                project_id = %project_id,
+                required_signers_count = required_signers.len(),
+                "Successfully initialised signers"
+            );
 
-        Ok(InitialiseSignersResult {
-            project_path: project_normalised_paths,
-            required_signers,
-            signers_file_path: signers_updated_normalised_paths,
-            request_id: msg.request_id,
-        })
+            Ok(InitialiseSignersResult {
+                project_path: project_normalised_paths,
+                required_signers,
+                signers_file_path: signers_updated_normalised_paths,
+                request_id: msg.request_id,
+            })
+        }
+        .await;
+
+        if result.is_err()
+            && let Err(e) = tokio::fs::remove_dir_all(&project_dir).await
+        {
+            tracing::error!(
+                request_id = %request_id,
+                error = %e,
+                path = %project_dir.display(),
+                "Failed to remove project directory after failed initialisation"
+            );
+        }
+
+        result
     }
 }
 

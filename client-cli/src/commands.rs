@@ -192,7 +192,6 @@ pub fn handle_command(cli: &Cli) -> Result<()> {
             revocation_threshold,
             keys_dir_args,
             output_file,
-            json_args,
             config_args,
         } => {
             let config_accessor = ConfigAccessor::new(&config_args.config_file);
@@ -211,7 +210,6 @@ pub fn handle_command(cli: &Cli) -> Result<()> {
                 revocation_threshold.as_ref().copied(),
                 &keys_dir_args.keys_dir,
                 output_file,
-                json_args.json,
                 &config_accessor,
             )?;
         }

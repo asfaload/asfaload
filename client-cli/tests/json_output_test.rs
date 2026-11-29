@@ -1,7 +1,6 @@
 use features_lib::{AsfaloadKeyPairTrait, AsfaloadKeyPairs};
 use predicates::prelude::*;
 use serde_json::Value;
-use sha2::{Digest, Sha512};
 use std::fs;
 use tempfile::TempDir;
 use test_helpers::fixtures_pub_key;
@@ -69,88 +68,6 @@ fn test_new_keys_human_output_unchanged() {
 // -------------------------------------------------------------------
 // new-signers-file
 // -------------------------------------------------------------------
-
-#[test]
-fn test_new_signers_file_json_output() {
-    let (_key_dir, key_path) = generate_test_keypair();
-    let temp_dir = TempDir::new().unwrap();
-    let output_file = temp_dir.path().join("signers.json");
-
-    let pub_key_path = format!("{}.pub", key_path.to_string_lossy());
-
-    let mut cmd = assert_cmd::cargo_bin_cmd!("asfaload-cli");
-    cmd.arg("new-signers-file")
-        .arg("--json")
-        .arg("--artifact-signers-file")
-        .arg(&pub_key_path)
-        .arg("-A")
-        .arg("1")
-        .arg("-o")
-        .arg(&output_file);
-
-    let output = cmd.output().unwrap();
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let json: Value = serde_json::from_str(&stdout).expect("stdout should be valid JSON");
-
-    assert_eq!(json["artifact_signers_count"], 1);
-    assert_eq!(json["artifact_threshold"], 1);
-    assert_eq!(json["admin_keys_count"], 0);
-    assert!(json["admin_threshold"].is_null());
-    assert_eq!(json["master_keys_count"], 0);
-    assert!(json["master_threshold"].is_null());
-    assert!(!json["output_file"].as_str().unwrap().is_empty());
-}
-
-#[test]
-fn test_new_signers_file_json_digest_present_and_correct() {
-    let pub_key = fixtures_pub_key(0);
-    let temp_dir = TempDir::new().unwrap();
-    let output_file = temp_dir.path().join("signers.json");
-
-    let mut cmd = assert_cmd::cargo_bin_cmd!("asfaload-cli");
-    cmd.arg("new-signers-file")
-        .arg("--json")
-        .arg("--artifact-signers-file")
-        .arg(&pub_key)
-        .arg("-A")
-        .arg("1")
-        .arg("-o")
-        .arg(&output_file);
-
-    let output = cmd.output().unwrap();
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let json: Value = serde_json::from_str(&stdout).expect("stdout should be valid JSON");
-
-    let digest_str = json["digest"]
-        .as_str()
-        .expect("digest field should be a string");
-    assert!(!digest_str.is_empty(), "digest should not be empty");
-    assert!(
-        digest_str.starts_with("sha512:"),
-        "digest should start with 'sha512:', got: {}",
-        digest_str
-    );
-
-    let file_bytes = fs::read(&output_file).unwrap();
-    let hash = Sha512::digest(&file_bytes);
-    let expected = format!("sha512:{}", hex::encode(hash));
-    assert_eq!(
-        digest_str, expected,
-        "json digest does not match the file's actual sha512"
-    );
-}
 
 #[test]
 fn test_new_signers_file_human_output_includes_revocation_keys() {
@@ -240,7 +157,6 @@ fn test_new_signers_file_with_multi_key_files_all_groups() {
 
     let mut cmd = assert_cmd::cargo_bin_cmd!("asfaload-cli");
     cmd.arg("new-signers-file")
-        .arg("--json")
         .arg("--artifact-signers-file")
         .arg(&artifact_file)
         .arg("-A")
@@ -267,24 +183,16 @@ fn test_new_signers_file_with_multi_key_files_all_groups() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let json: Value = serde_json::from_str(&stdout).expect("stdout should be valid JSON");
-
-    assert_eq!(json["artifact_signers_count"], 2);
-    assert_eq!(json["artifact_threshold"], 2);
-    assert_eq!(json["admin_keys_count"], 2);
-    assert_eq!(json["admin_threshold"], 1);
-    assert_eq!(json["master_keys_count"], 2);
-    assert_eq!(json["master_threshold"], 1);
-    assert_eq!(json["revocation_keys_count"], 2);
-    assert_eq!(json["revocation_threshold"], 1);
-    assert!(!json["output_file"].as_str().unwrap().is_empty());
-
-    // Output file should exist and contain valid signers config
-    assert!(output_file.exists());
-    let _config =
+    let config =
         signers_file_types::parse_signers_config(&fs::read_to_string(&output_file).unwrap())
             .expect("output file should be a valid signers config");
+    // (signers count, threshold) of the first group
+    let shape =
+        |groups: &[signers_file_types::SignerGroup]| (groups[0].signers.len(), groups[0].threshold);
+    assert_eq!(shape(config.artifact_signers()), (2, 2));
+    assert_eq!(shape(config.admin_keys()), (2, 1));
+    assert_eq!(shape(&config.master_keys().unwrap()), (2, 1));
+    assert_eq!(shape(config.revocation_keys()), (2, 1));
 }
 
 // -------------------------------------------------------------------

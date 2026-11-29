@@ -12,7 +12,6 @@ use anstyle::Style;
 use client_lib::alias::input_to_key;
 use client_lib::config::ConfigAccessor;
 use client_lib::paths::get_keys_dir;
-use common::sha512_for_content;
 use features_lib::{
     ASFALOAD_PRIV_PREFIX, AsfaloadPublicKeyTrait, AsfaloadPublicKeys, SignersConfig,
     sha512_for_file,
@@ -68,7 +67,6 @@ pub fn handle_new_signers_file_command(
     revocation_threshold: Option<u32>,
     keys_dir: &Option<PathBuf>,
     output_file: &Option<PathBuf>,
-    json: bool,
     config_accessor: &ConfigAccessor,
 ) -> Result<()> {
     // Do output file validations early
@@ -115,13 +113,11 @@ pub fn handle_new_signers_file_command(
     // Combine string and file-based admin keys
     let all_admin_keys: Vec<AsfaloadPublicKeys> =
         combine_key_sources(admin_key, admin_key_file, keys_dir, config_accessor)?;
-    let all_admin_keys_count = all_admin_keys.len();
     let admin_group_info = get_group_info(all_admin_keys, admin_threshold)?;
 
     // Combine string and file-based master keys
     let all_master_keys: Vec<AsfaloadPublicKeys> =
         combine_key_sources(master_key, master_key_file, keys_dir, config_accessor)?;
-    let all_master_keys_count = all_master_keys.len();
     let master_group_info = get_group_info(all_master_keys, master_threshold)?;
     // Revocation keys
     let all_revocation_keys: Vec<AsfaloadPublicKeys> = combine_key_sources(
@@ -130,7 +126,6 @@ pub fn handle_new_signers_file_command(
         keys_dir,
         config_accessor,
     )?;
-    let all_revocation_keys_count = all_revocation_keys.len();
     let revocation_group_info = get_group_info(all_revocation_keys, revocation_threshold)?;
     // Create signers config using the with_keys method
     let signers_config = SignersConfig::with_keys(
@@ -152,8 +147,8 @@ pub fn handle_new_signers_file_command(
         ))
     })?;
 
-    // Define lambdas to make match (-o flag, --json flag) below readable.
-    // -------------------------------------------------------------------
+    // Define lambdas to make match (-o flag) below readable.
+    // ------------------------------------------------------
     // Write signers file to disk
     let write_signers_file =
         |p: &PathBuf| -> std::result::Result<(), crate::error::ClientCliError> {
@@ -179,27 +174,6 @@ pub fn handle_new_signers_file_command(
     let print_signers_file_content = || {
         // We have posix json content, with trailing \n, so no println!
         print!("{}", signers_file_content);
-    };
-    // Print the --json flag output when the --output-file is also present
-    let print_json_output_for_file = |signers_file_destination,
-                                      file_content: String|
-     -> std::result::Result<(), crate::error::ClientCliError> {
-        let digest = sha512_for_content(file_content.as_bytes())?;
-        let output = crate::output::NewSignersFileOutput {
-            output_file: signers_file_destination,
-            artifact_signers_count: all_artifact_signers_count,
-            artifact_threshold,
-            admin_keys_count: all_admin_keys_count,
-            admin_threshold,
-            master_keys_count: all_master_keys_count,
-            master_threshold,
-            revocation_keys_count: all_revocation_keys_count,
-            revocation_threshold,
-            digest: digest.into(),
-            signers_config: file_content,
-        };
-        println!("{}", serde_json::to_string(&output)?);
-        Ok(())
     };
 
     // Print a human overview of the file written to disk
@@ -229,26 +203,12 @@ pub fn handle_new_signers_file_command(
             Ok(())
         };
 
-    match (output_file, json) {
-        // -o and --json
-        (Some(p), true) => {
-            write_signers_file(p)?;
-            print_json_output_for_file(
-                Some(p.to_string_lossy().to_string()),
-                signers_file_content,
-            )?;
-        }
-        // -o, no --json
-        (Some(p), false) => {
+    match output_file {
+        Some(p) => {
             write_signers_file(p)?;
             print_human_overview(p)?;
         }
-        // no -o, --json
-        (None, true) => {
-            print_json_output_for_file(None, signers_file_content)?;
-        }
-        // no -o, no --json
-        (None, false) => print_signers_file_content(),
+        None => print_signers_file_content(),
     }
 
     Ok(())

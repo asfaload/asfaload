@@ -188,7 +188,7 @@ pub enum Commands {
         #[command(flatten)]
         json_args: JsonArgs,
     },
-    /// Operations related to signers files
+    /// Create a new signers file
     NewSignersFile {
         /// Artifact signer: public key as base64 string, alias, or key file (path or name in your
         /// keys dir) (can be repeated)
@@ -245,12 +245,9 @@ pub enum Commands {
         #[command(flatten)]
         keys_dir_args: KeysDirArgs,
 
-        /// Path to the signers file to be created; if omitted, writes to stdout (if with --json, in the signers_config field)
+        /// Path to the signers file to be created; if omitted, writes to stdout
         #[arg(long, short)]
         output_file: Option<PathBuf>,
-
-        #[command(flatten)]
-        json_args: JsonArgs,
 
         #[command(flatten)]
         config_args: ConfigFile,
@@ -647,7 +644,6 @@ impl Commands {
         match self {
             Self::NewKeys { json_args, .. }
             | Self::ShareKey { json_args, .. }
-            | Self::NewSignersFile { json_args, .. }
             | Self::ListPending { json_args, .. }
             | Self::SignPending { json_args, .. }
             | Self::SignatureStatus { json_args, .. }
@@ -666,6 +662,7 @@ impl Commands {
             Self::Complete { .. } => false,
             Self::Shell { .. } => false,
             Self::Manual { .. } => false,
+            Self::NewSignersFile { .. } => false,
             Self::Workflow => false,
         }
     }

@@ -271,6 +271,13 @@ expect_fail_json "Register repo with the digest of another signers file" \
     '.error | contains("Digest mismatch")' \
     cargo run --quiet -- register-repo --secret-key "$KEY_0" -u $backend --password $key_password --digest "$OTHER_DIGEST" $(signers_file 1)
 
+# Key3 is not in the signers file. The failed registration must leave no
+# project dir, else the next step fails with "already registered".
+expect_fail_json "Register repo with key3 (not in signers file)" \
+    '.error | contains("not in the required groups for signers init")' \
+    cargo run --quiet -- register-repo --secret-key "$KEY_3" -u $backend --password $key_password --digest "$DIGEST" $(signers_file 1)
+assert_file_not_exists "$(_project_dir)" "Project dir after failed registration"
+
 run_step_json "Register repo with key0" \
     '.success == true' \
     cargo run --quiet -- register-repo --secret-key "$KEY_0" -u $backend --password $key_password --digest "$DIGEST" $(signers_file 1)

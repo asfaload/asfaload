@@ -27,18 +27,11 @@ use std::{borrow::Borrow, convert::identity, ffi::OsStr, fs, io::Write, path::Pa
 //
 
 /// Validate that the pubkey is authorized to initialize a signers file.
-/// For initial signers, the pubkey must be in the admin_keys group (if present)
-/// or in the artifact_signers group (if admin_keys is not present).
 fn is_valid_signer_for_signer_init(
     pubkey: &AsfaloadPublicKeys,
     config: &SignersConfig,
 ) -> Result<(), SignersFileError> {
-    let is_valid = config.admin_keys().iter().any(|group| {
-        group
-            .signers
-            .iter()
-            .any(|signer| signer.data.pubkey == *pubkey)
-    });
+    let is_valid = config.all_signer_keys().iter().any(|k| *k == *pubkey);
     if is_valid {
         Ok(())
     } else {
@@ -1149,12 +1142,42 @@ mod tests {
         )?
         .to_json()?;
 
-        // Pubkey must be in admin_keys for authorization
+        // Pubkey must be in signers file for authorization
         initialize_signers_file(dir_path, &json_content, &test_metadata_json(), &pubkey2)?;
 
         assert_metadata_file_valid(dir_path, false);
         Ok(())
     }
+
+    #[test]
+    fn test_is_valid_signer_for_signer_init() -> Result<()> {
+        let test_keys = TestKeys::new(5);
+        let key = |i: usize| test_keys.pub_key(i).unwrap().clone();
+        let config = SignersConfig::with_keys(
+            1,
+            (vec![key(0)], 1),
+            Some((vec![key(1)], 1)),
+            Some((vec![key(2)], 1)),
+            Some((vec![key(3)], 1)),
+        )?;
+
+        let cases = [
+            ("artifact signer", 0, true),
+            ("admin key", 1, true),
+            ("master key", 2, true),
+            ("revocation key", 3, true),
+            ("key not in signers file", 4, false),
+        ];
+        for (role, key_index, expected_valid) in cases {
+            let result = is_valid_signer_for_signer_init(&key(key_index), &config);
+            match (expected_valid, result) {
+                (true, Ok(())) | (false, Err(SignersFileError::InvalidSigner(_))) => {}
+                (_, result) => panic!("unexpected result for {role}: {result:?}"),
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn test_initialize_signers_file_with_one_signer() -> Result<()> {
         let temp_dir = TempDir::new().unwrap();

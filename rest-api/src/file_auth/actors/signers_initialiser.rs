@@ -29,16 +29,15 @@ pub struct InitialiseSignersResult {
     pub project_path: NormalisedPaths,
     pub required_signers: Vec<String>,
     pub signers_file_path: NormalisedPaths,
-    pub history_file_path: NormalisedPaths,
     pub request_id: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct CleanupSignersRequest {
     pub signers_file_path: NormalisedPaths,
-    /// `None` when cleaning up after a failed update (the history file
+    /// `None` when cleaning up after a failed update (the project dir
     /// already existed and must not be removed).
-    pub history_file_path: Option<NormalisedPaths>,
+    pub project_dir: Option<NormalisedPaths>,
     pub pending_dir: NormalisedPaths,
     pub request_id: String,
 }
@@ -146,59 +145,66 @@ impl Message<InitialiseSignersRequest> for SignersInitialiser {
             ))
         })?;
 
-        // Use initialize_signers_file from signers_file crate to create the
-        // pending signers directory, write the signers file, and metadata.
-        let dir = project_dir.clone();
-        let json = msg.signers_info.json();
-        let meta_json = msg.metadata_info.json();
-        let pubkey = msg.pubkey.clone();
-        tokio::task::spawn_blocking(move || {
-            signers_file::initialize_signers_file(&dir, &json, meta_json, &pubkey)
-        })
-        .await??;
-
-        // Record the client-provided signatures
-        let signature_with_state = {
-            let signers_path = signers_normalised_paths.absolute_path().to_path_buf();
-            let signature = msg.signers_signature.clone();
-            let metadata_signature = msg.metadata_signature.clone();
+        // A left-over project dir blocks later registrations of the project,
+        // so it is removed if any of the next steps fails.
+        let project_dir = project_dir.to_path_buf();
+        let request_id = msg.request_id.clone();
+        let result = async {
+            // Use initialize_signers_file from signers_file crate to create the
+            // pending signers directory, write the signers file, and metadata.
+            let dir = project_dir.clone();
+            let json = msg.signers_info.json();
+            let meta_json = msg.metadata_info.json();
             let pubkey = msg.pubkey.clone();
             tokio::task::spawn_blocking(move || {
-                signers_file::sign_signers_and_metadata_file(
-                    &signers_path,
-                    &signature,
-                    &pubkey,
-                    &metadata_signature,
-                )
+                signers_file::initialize_signers_file(&dir, &json, meta_json, &pubkey)
             })
-            .await??
-        };
+            .await??;
 
-        // Write the history file (initialize_signers_file does not create this)
-        let history_json = HistoryFile::new().to_json()?;
-        tokio::fs::write(&history_normalised_paths, history_json)
-            .await
-            .map_err(|e| {
-                tracing::error!(
-                    request_id = %msg.request_id,
-                    error = %e,
-                    path = %history_normalised_paths,
-                    "Failed to write history file"
-                );
-                ApiError::FileWriteFailed(format!(
-                    "Failed to write history file {}: {}",
-                    history_normalised_paths, e
-                ))
-            })?;
+            // Record the client-provided signatures
+            let signature_with_state = {
+                let signers_path = signers_normalised_paths.absolute_path().to_path_buf();
+                let signature = msg.signers_signature.clone();
+                let metadata_signature = msg.metadata_signature.clone();
+                let pubkey = msg.pubkey.clone();
+                tokio::task::spawn_blocking(move || {
+                    signers_file::sign_signers_and_metadata_file(
+                        &signers_path,
+                        &signature,
+                        &pubkey,
+                        &metadata_signature,
+                    )
+                })
+                .await??
+            };
 
-        tracing::debug!(
-            request_id = %msg.request_id,
-            file_path = %history_normalised_paths,
-            "Wrote history file to disk"
-        );
+            // Write the history file (initialize_signers_file does not create this)
+            let history_json = HistoryFile::new().to_json()?;
+            tokio::fs::write(&history_normalised_paths, history_json)
+                .await
+                .map_err(|e| {
+                    tracing::error!(
+                        request_id = %msg.request_id,
+                        error = %e,
+                        path = %history_normalised_paths,
+                        "Failed to write history file"
+                    );
+                    ApiError::FileWriteFailed(format!(
+                        "Failed to write history file {}: {}",
+                        history_normalised_paths, e
+                    ))
+                })?;
 
-        let (required_signers, signers_updated_normalised_paths): (Vec<String>, NormalisedPaths) =
-            if signature_with_state.is_complete() {
+            tracing::debug!(
+                request_id = %msg.request_id,
+                file_path = %history_normalised_paths,
+                "Wrote history file to disk"
+            );
+
+            let (required_signers, signers_updated_normalised_paths): (
+                Vec<String>,
+                NormalisedPaths,
+            ) = if signature_with_state.is_complete() {
                 // If the signature is complete, the signers file has been activated, hence renamed
                 // dropping the pending suffix
                 let signers_file_path = project_normalised_paths
@@ -233,20 +239,34 @@ impl Message<InitialiseSignersRequest> for SignersInitialiser {
                 (missing_signers, signers_normalised_paths)
             };
 
-        tracing::info!(
-            request_id = %msg.request_id,
-            project_id = %project_id,
-            required_signers_count = required_signers.len(),
-            "Successfully initialised signers"
-        );
+            tracing::info!(
+                request_id = %msg.request_id,
+                project_id = %project_id,
+                required_signers_count = required_signers.len(),
+                "Successfully initialised signers"
+            );
 
-        Ok(InitialiseSignersResult {
-            project_path: project_normalised_paths,
-            required_signers,
-            signers_file_path: signers_updated_normalised_paths,
-            history_file_path: history_normalised_paths,
-            request_id: msg.request_id,
-        })
+            Ok(InitialiseSignersResult {
+                project_path: project_normalised_paths,
+                required_signers,
+                signers_file_path: signers_updated_normalised_paths,
+                request_id: msg.request_id,
+            })
+        }
+        .await;
+
+        if result.is_err()
+            && let Err(e) = tokio::fs::remove_dir_all(&project_dir).await
+        {
+            tracing::error!(
+                request_id = %request_id,
+                error = %e,
+                path = %project_dir.display(),
+                "Failed to remove project directory after failed initialisation"
+            );
+        }
+
+        result
     }
 }
 
@@ -393,6 +413,14 @@ impl Message<ProposeSignersRequest> for SignersInitialiser {
     }
 }
 
+/// A missing dir is not an error: activating the signers file already renames the pending dir.
+async fn remove_dir_if_exists(path: PathBuf) -> std::io::Result<()> {
+    match tokio::fs::remove_dir_all(path).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 impl Message<CleanupSignersRequest> for SignersInitialiser {
     type Reply = Result<(), ApiError>;
 
@@ -405,32 +433,33 @@ impl Message<CleanupSignersRequest> for SignersInitialiser {
         tracing::info!(
             request_id = %msg.request_id,
             signers_file_path = %msg.signers_file_path,
-            history_file_path = ?msg.history_file_path,
+            project_dir = ?msg.project_dir,
             pending_dir = %msg.pending_dir,
             "Cleaning up signers files"
         );
 
         let mut had_error = false;
 
-        if let Some(ref history_file_path) = msg.history_file_path
-            && let Err(e) = tokio::fs::remove_file(history_file_path).await
-        {
-            had_error = true;
-            tracing::warn!(
-                request_id = %msg.request_id,
-                path = %history_file_path,
-                error = %e,
-                "Failed to remove history file during cleanup"
-            );
-        }
-
-        if let Err(e) = tokio::fs::remove_dir_all(&msg.pending_dir).await {
+        if let Err(e) = remove_dir_if_exists(msg.pending_dir.absolute_path()).await {
             had_error = true;
             tracing::warn!(
                 request_id = %msg.request_id,
                 path = %msg.pending_dir,
                 error = %e,
                 "Failed to remove pending directory during cleanup"
+            );
+        }
+
+        // A left-over project dir blocks later registrations of the project.
+        if let Some(ref project_dir) = msg.project_dir
+            && let Err(e) = remove_dir_if_exists(project_dir.absolute_path()).await
+        {
+            had_error = true;
+            tracing::warn!(
+                request_id = %msg.request_id,
+                path = %project_dir,
+                error = %e,
+                "Failed to remove project directory during cleanup"
             );
         }
 
@@ -546,17 +575,15 @@ mod tests {
         let signers_pending_dir = project_dir.join("asfaload.signers.pending");
         assert!(signers_pending_dir.exists());
         assert!(init_result.signers_file_path.absolute_path().exists());
-        assert!(init_result.history_file_path.absolute_path().exists());
+        let history_file_path = project_dir.join(SIGNERS_HISTORY_FILE);
+        assert!(history_file_path.exists());
 
         // Verify metadata file was created
         let metadata_path = metadata_path_for(init_result.signers_file_path.absolute_path())
             .expect("Failed to build metadata path");
         assert!(metadata_path.exists(), "metadata file should exist");
 
-        let history_content =
-            tokio::fs::read_to_string(&init_result.history_file_path.absolute_path())
-                .await
-                .unwrap();
+        let history_content = tokio::fs::read_to_string(&history_file_path).await.unwrap();
         let history =
             HistoryFile::from_json(&history_content).expect("History file should be valid JSON");
         assert!(
@@ -665,6 +692,49 @@ mod tests {
                 _ => panic!("Expected HandlerError for existing directory"),
             },
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_cleanup_succeeds_when_signers_file_was_activated() -> Result<()> {
+        let temp = tempfile::TempDir::new().unwrap();
+        let git_path = temp.path().to_path_buf();
+
+        // With 1 signer, the signature completes at init and the pending dir is renamed.
+        let test_keys = test_helpers::TestKeys::new(1);
+        let config = SignersConfig::with_artifact_signers_only(
+            1,
+            (vec![test_keys.pub_key(0).unwrap().clone()], 1),
+        )
+        .unwrap();
+        let project_path = get_project_normalised_paths(&git_path, "github.com/test/repo").await?;
+        let request = build_test_init_request(
+            project_path,
+            &config,
+            &test_keys,
+            git_path.clone(),
+            "test-cleanup-001",
+        );
+
+        let actor_ref = SignersInitialiser::spawn(());
+        let init_result = actor_ref.ask(request).await?;
+        let pending_dir = init_result.project_path.join(PENDING_SIGNERS_DIR).await?;
+        assert!(!pending_dir.absolute_path().exists());
+
+        let cleanup_request = CleanupSignersRequest {
+            signers_file_path: init_result.signers_file_path.clone(),
+            project_dir: Some(init_result.project_path.clone()),
+            pending_dir,
+            request_id: "test-cleanup-001".to_string(),
+        };
+        let cleanup_result = actor_ref.ask(cleanup_request).await;
+
+        assert!(
+            cleanup_result.is_ok(),
+            "Cleanup should succeed, got {:?}",
+            cleanup_result
+        );
+        assert!(!init_result.project_path.absolute_path().exists());
         Ok(())
     }
 

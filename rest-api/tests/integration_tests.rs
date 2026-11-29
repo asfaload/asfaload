@@ -2832,6 +2832,100 @@ pub mod test_utils_tests {
         Ok(())
     }
 
+    // A left-over project dir would block all later registrations as
+    // "already registered".
+    #[tokio::test]
+    async fn test_register_repo_with_unauthorized_key_leaves_no_project_dir()
+    -> Result<(), anyhow::Error> {
+        use features_lib::AsfaloadPublicKeyTrait;
+        use httpmock::Method;
+
+        let temp_dir = TempDir::new()?;
+        let git_repo_path = temp_dir.path().join("git_repo");
+        init_git_repo(&git_repo_path)?;
+
+        let mock_server = httpmock::MockServer::start();
+        let project_dir =
+            git_repo_path.join(format!("http/127.0.0.1/{}/owner/repo", mock_server.port()));
+
+        let test_keys = test_helpers::TestKeys::new(2);
+        let signer_public_key = test_keys.pub_key(0).unwrap();
+        let unauthorized_public_key = test_keys.pub_key(1).unwrap();
+        let unauthorized_secret_key = test_keys.sec_key(1).unwrap();
+
+        let signers_config = signers_file_types::SignersConfig::with_artifact_signers_only(
+            1,
+            (vec![signer_public_key.clone()], 1),
+        )?;
+        let signers_json = serde_json::to_string_pretty(&signers_config)?;
+
+        let signers_json_clone = signers_json.clone();
+        let mock = mock_server.mock(|when, then| {
+            when.method(Method::GET)
+                .path("/owner/repo/main/signers.json");
+            then.status(200)
+                .header("Content-Type", "application/json")
+                .body(signers_json_clone);
+        });
+
+        let signers_url = format!("{}/owner/repo/main/signers.json", mock_server.url(""));
+
+        let port = get_random_port().await?;
+        let config = build_test_config(&git_repo_path, port);
+        let config_clone = config.clone();
+        let server_handle = tokio::spawn(async move { run_server(&config_clone).await });
+        wait_for_server(&config, None).await?;
+
+        let client = reqwest::Client::new();
+
+        let (metadata, metadata_signature) = crate::metadata_and_signature_for(
+            &signers_url,
+            &signers_json,
+            unauthorized_secret_key,
+        )?;
+        let request_body = RegisterRepoRequest {
+            signers_file_url: signers_url,
+            public_key: unauthorized_public_key.to_base64(),
+            signature: signature_for_sha(signers_json.as_bytes(), unauthorized_secret_key)?,
+            metadata,
+            metadata_signature,
+        };
+        let payload_string = serde_json::to_string(&request_body)?;
+        let TestAuthHeaders {
+            timestamp,
+            nonce,
+            signature: auth_signature,
+            public_key: auth_public_key,
+        } = create_auth_headers_with_key(unauthorized_secret_key, &payload_string).await;
+
+        let response = client
+            .post(format!("http://localhost:{}/v1/register_repo", port))
+            .header(HEADER_TIMESTAMP, timestamp)
+            .header(HEADER_NONCE, nonce)
+            .header(HEADER_SIGNATURE, auth_signature)
+            .header(HEADER_PUBLIC_KEY, auth_public_key)
+            .json(&request_body)
+            .send()
+            .await?;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: rest_api_types::models::ErrorResponse = response.json().await?;
+        assert_eq!(
+            body.error,
+            "Signers file error: Invalid signer: The provided public key is not in the required groups for signers init"
+        );
+        mock.assert_calls(1);
+        assert!(
+            !project_dir.exists(),
+            "a failed registration must not leave the project dir {}",
+            project_dir.display()
+        );
+
+        server_handle.abort();
+
+        Ok(())
+    }
+
     // A signature that does not decode as a valid signature is an invalid
     // request body.
     #[tokio::test]

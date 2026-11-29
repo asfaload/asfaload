@@ -413,6 +413,14 @@ impl Message<ProposeSignersRequest> for SignersInitialiser {
     }
 }
 
+/// A missing dir is not an error: activating the signers file already renames the pending dir.
+async fn remove_dir_if_exists(path: PathBuf) -> std::io::Result<()> {
+    match tokio::fs::remove_dir_all(path).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 impl Message<CleanupSignersRequest> for SignersInitialiser {
     type Reply = Result<(), ApiError>;
 
@@ -432,7 +440,7 @@ impl Message<CleanupSignersRequest> for SignersInitialiser {
 
         let mut had_error = false;
 
-        if let Err(e) = tokio::fs::remove_dir_all(&msg.pending_dir).await {
+        if let Err(e) = remove_dir_if_exists(msg.pending_dir.absolute_path()).await {
             had_error = true;
             tracing::warn!(
                 request_id = %msg.request_id,
@@ -444,7 +452,7 @@ impl Message<CleanupSignersRequest> for SignersInitialiser {
 
         // A left-over project dir blocks later registrations of the project.
         if let Some(ref project_dir) = msg.project_dir
-            && let Err(e) = tokio::fs::remove_dir_all(project_dir).await
+            && let Err(e) = remove_dir_if_exists(project_dir.absolute_path()).await
         {
             had_error = true;
             tracing::warn!(
@@ -684,6 +692,49 @@ mod tests {
                 _ => panic!("Expected HandlerError for existing directory"),
             },
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_cleanup_succeeds_when_signers_file_was_activated() -> Result<()> {
+        let temp = tempfile::TempDir::new().unwrap();
+        let git_path = temp.path().to_path_buf();
+
+        // With 1 signer, the signature completes at init and the pending dir is renamed.
+        let test_keys = test_helpers::TestKeys::new(1);
+        let config = SignersConfig::with_artifact_signers_only(
+            1,
+            (vec![test_keys.pub_key(0).unwrap().clone()], 1),
+        )
+        .unwrap();
+        let project_path = get_project_normalised_paths(&git_path, "github.com/test/repo").await?;
+        let request = build_test_init_request(
+            project_path,
+            &config,
+            &test_keys,
+            git_path.clone(),
+            "test-cleanup-001",
+        );
+
+        let actor_ref = SignersInitialiser::spawn(());
+        let init_result = actor_ref.ask(request).await?;
+        let pending_dir = init_result.project_path.join(PENDING_SIGNERS_DIR).await?;
+        assert!(!pending_dir.absolute_path().exists());
+
+        let cleanup_request = CleanupSignersRequest {
+            signers_file_path: init_result.signers_file_path.clone(),
+            project_dir: Some(init_result.project_path.clone()),
+            pending_dir,
+            request_id: "test-cleanup-001".to_string(),
+        };
+        let cleanup_result = actor_ref.ask(cleanup_request).await;
+
+        assert!(
+            cleanup_result.is_ok(),
+            "Cleanup should succeed, got {:?}",
+            cleanup_result
+        );
+        assert!(!init_result.project_path.absolute_path().exists());
         Ok(())
     }
 

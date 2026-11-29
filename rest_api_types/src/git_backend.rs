@@ -342,6 +342,22 @@ impl Sha256GitBackend {
         }
         Ok(())
     }
+
+    /// Remove paths from the index so a failed commit does not leave them
+    /// staged for the next, unrelated commit.
+    fn unstage(repo_path: &Path, rel_paths: &[PathBuf]) {
+        let paths: Vec<String> = rel_paths
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        let args: Vec<&str> = ["reset", "-q", "--"]
+            .into_iter()
+            .chain(paths.iter().map(String::as_str))
+            .collect();
+        if let Err(e) = GitCommand::git(repo_path, &args) {
+            tracing::error!("Failed to unstage files after failed commit: {}", e);
+        }
+    }
 }
 
 impl GitBackend for Sha256GitBackend {
@@ -359,16 +375,19 @@ impl GitBackend for Sha256GitBackend {
         if rel_paths.is_empty() {
             return Err(ApiError::GitError("No files to commit".into()));
         }
+        let unstage_on_error = |_: &ApiError| Self::unstage(repo_path.as_path(), &rel_paths);
 
         // Stage files one at a time via git add
         for rel_path in &rel_paths {
             GitCommand::git(
                 repo_path.as_path(),
                 &["add", "--", &rel_path.to_string_lossy()],
-            )?;
+            )
+            .inspect_err(unstage_on_error)?;
         }
 
-        let staged = GitCommand::git(repo_path.as_path(), &["status", "--porcelain"])?;
+        let staged = GitCommand::git(repo_path.as_path(), &["status", "--porcelain"])
+            .inspect_err(unstage_on_error)?;
         if staged.is_empty() {
             return Err(ApiError::InvalidRequestBody(
                 "No changes to commit".to_string(),
@@ -392,7 +411,8 @@ impl GitBackend for Sha256GitBackend {
                 "-m",
                 commit_message,
             ],
-        )?;
+        )
+        .inspect_err(unstage_on_error)?;
 
         Ok(())
     }
@@ -756,6 +776,43 @@ mod sha256_tests {
             }
             Err(e) => panic!("Expected InvalidRequestBody, got {}", e),
             Ok(_) => panic!("Expected rejection for unchanged tree commit"),
+        }
+    }
+
+    #[test]
+    fn test_sha256_backend_unstages_files_when_commit_fails() {
+        // `init` leaves an unborn branch, `init_sha256_repo` creates an initial commit.
+        for (name, with_initial_commit) in [("unborn branch", false), ("initial commit", true)] {
+            let temp_dir = TempDir::new().unwrap();
+            let repo_path = temp_dir.path();
+            if with_initial_commit {
+                init_sha256_repo(repo_path);
+            } else {
+                Sha256GitBackend::new(repo_path, test_helpers::git_signing_pub_key_path())
+                    .init()
+                    .unwrap();
+            }
+
+            let file_path = repo_path.join("dir").join("test.txt");
+            std::fs::create_dir_all(file_path.parent().unwrap()).unwrap();
+            std::fs::write(&file_path, "content").unwrap();
+
+            // A missing signing key makes `git commit -S` fail after `git add` succeeded.
+            let backend = Sha256GitBackend::new(repo_path, repo_path.join("missing_key.pub"));
+            let result = backend.commit_files(
+                &[normalise_for_repo(repo_path, &file_path)],
+                "failing commit",
+            );
+            match result {
+                Err(ApiError::GitError(msg)) => {
+                    assert!(msg.contains("commit"), "{name}: unexpected error {msg}")
+                }
+                Err(e) => panic!("{name}: expected GitError, got {e}"),
+                Ok(_) => panic!("{name}: expected commit to fail"),
+            }
+
+            let staged = GitCommand::git(repo_path, &["diff", "--cached", "--name-only"]).unwrap();
+            assert!(staged.is_empty(), "{name}: files still staged: {staged}");
         }
     }
 

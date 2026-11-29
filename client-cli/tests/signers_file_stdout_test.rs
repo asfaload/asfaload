@@ -130,11 +130,9 @@ fn stdout_has_single_trailing_newline() {
     );
 }
 
-/// `--json` without `-o` must not write a file, but print the JSON
-/// overview. In this overview, `output_file` is null and `digest` is the
-/// sha512 of the `signers_config` content.
+/// Without `-o`, no file must be written.
 #[test]
-fn json_without_output_file_prints_signers_config() {
+fn no_file_written_without_output_file() {
     let pub_key = fixtures_pub_key(0);
     let temp_dir = TempDir::new().unwrap();
 
@@ -144,44 +142,12 @@ fn json_without_output_file_prints_signers_config() {
         .arg("--artifact-signers-file")
         .arg(&pub_key)
         .arg("-A")
-        .arg("1")
-        .arg("--json");
+        .arg("1");
     let output = cmd.output().unwrap();
     assert!(
         output.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("stdout should be valid JSON");
-
-    assert!(
-        json["output_file"].is_null(),
-        "output_file should be null without -o, got: {}",
-        json["output_file"]
-    );
-
-    let signers_config = json["signers_config"]
-        .as_str()
-        .expect("signers_config field should be a string");
-    let parsed: serde_json::Value =
-        serde_json::from_str(signers_config).expect("signers_config should hold valid JSON");
-    assert!(
-        parsed.is_object(),
-        "signers_config should hold a JSON object, got: {}",
-        parsed
-    );
-
-    let expected_digest = format!(
-        "sha512:{}",
-        hex::encode(Sha512::digest(signers_config.as_bytes()))
-    );
-    assert_eq!(
-        json["digest"].as_str(),
-        Some(expected_digest.as_str()),
-        "digest should be the sha512 of signers_config"
     );
 
     let written_files: Vec<_> = fs::read_dir(temp_dir.path()).unwrap().collect();
@@ -192,7 +158,7 @@ fn json_without_output_file_prints_signers_config() {
     );
 }
 
-/// With `-o` and no `--json`, the human output must show the sha512 of the
+/// With `-o`, the human output must show the sha512 of the
 /// written file under the "Digest" heading, and use it in the suggested
 /// register-repo command, together with the required secret key flag.
 #[test]

@@ -84,11 +84,7 @@ Required when revocation keys are provided.
 
 #### `-o --output-file <OUTPUT_FILE>`
 
-Path for the new signers file. The file must not already exist — the command refuses to overwrite. Parent directories are created automatically. Required when `--json` is used; otherwise the signers file is printed to stdout if omitted.
-
-#### `--json`
-
-Emit output as JSON instead of human-readable text.
+Path for the new signers file. The file must not already exist — the command refuses to overwrite. Parent directories are created automatically. If omitted, the signers file is printed to stdout.
 
 #### `--keys-dir <DIR>`
 
@@ -105,7 +101,9 @@ The configuration file to read aliases from, instead of the default file. Refer 
 
 ## Output
 
-Human-readable (default):
+Without `-o`, the command prints the signers file to stdout.
+
+With `-o`:
 
     Signers file created: signers.json
 
@@ -130,13 +128,9 @@ Human-readable (default):
            --digest sha512:2e2fde4e... \
            --secret-key <secret-key> <url>
 
-A key that has an [alias](alias.md) shows as `<base64 public key> (<alias>)`. If the configuration file cannot be read or is not valid, the command writes a warning to the standard error and shows the keys without aliases. The JSON output never shows aliases.
+A key that has an [alias](alias.md) shows as `<base64 public key> (<alias>)`. If the configuration file cannot be read or is not valid, the command writes a warning to the standard error and shows the keys without aliases.
 
 The digest identifies the created file; see [`get-digest`](get-digest.md) for how to recompute and compare it later.
-
-JSON (with `--json`):
-
-    {"output_file":"signers.json","artifact_signers_count":3,"artifact_threshold":2,"admin_keys_count":1,"admin_threshold":1,"master_keys_count":0,"master_threshold":null,"revocation_keys_count":0,"revocation_threshold":null,"digest":"sha512:2e2fde4e..."}
 
 ## Examples
 

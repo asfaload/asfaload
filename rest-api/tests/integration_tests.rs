@@ -2218,6 +2218,118 @@ pub mod test_utils_tests {
         Ok(())
     }
 
+    /// A failed commit of an update proposal must only remove the proposal,
+    /// and keep the registered project intact.
+    #[tokio::test]
+    async fn test_update_signers_with_commit_failure_keeps_project() -> Result<(), anyhow::Error> {
+        use constants::{PENDING_SIGNERS_DIR, SIGNERS_DIR, SIGNERS_FILE, SIGNERS_HISTORY_FILE};
+        use httpmock::Method;
+
+        let temp_dir = TempDir::new()?;
+        let git_repo_path = temp_dir.path().join("git_repo");
+        init_git_repo(&git_repo_path)?;
+
+        let mock_server = httpmock::MockServer::start();
+
+        let test_keys = test_helpers::TestKeys::new(2);
+        let public_key = test_keys.pub_key(0).unwrap();
+        let secret_key = test_keys.sec_key(0).unwrap();
+        let added_public_key = test_keys.pub_key(1).unwrap();
+
+        let initial_config = signers_file_types::SignersConfig::with_keys(
+            1,
+            (vec![public_key.clone()], 1),
+            Some((vec![public_key.clone()], 1)),
+            None,
+            None,
+        )?;
+        let project_id = format!("http/127.0.0.1/{}/owner/repo", mock_server.port());
+        seed_active_project(
+            &git_repo_path,
+            &project_id,
+            &initial_config,
+            public_key,
+            secret_key,
+        )
+        .await?;
+
+        let project_dir = git_repo_path.join(&project_id);
+        let active_signers_file = project_dir.join(SIGNERS_DIR).join(SIGNERS_FILE);
+        let history_file = project_dir.join(SIGNERS_HISTORY_FILE);
+        tokio::fs::write(
+            &history_file,
+            signers_file_types::HistoryFile::new().to_json()?,
+        )
+        .await?;
+        let active_signers_before = tokio::fs::read(&active_signers_file).await?;
+        let history_before = tokio::fs::read(&history_file).await?;
+
+        let (port, server_handle) = start_test_server(&git_repo_path).await?;
+
+        // Without a git repo, the commit of the proposal fails.
+        std::fs::remove_dir_all(git_repo_path.join(".git"))?;
+
+        // The second artifact signer keeps the proposal pending, so the
+        // active signers file and the history are not changed by the proposal.
+        let updated_config = signers_file_types::SignersConfig::with_keys(
+            2,
+            (vec![public_key.clone(), added_public_key.clone()], 2),
+            Some((vec![public_key.clone()], 1)),
+            None,
+            None,
+        )?;
+        let updated_signers_json = updated_config.to_json()?;
+
+        let updated_json_clone = updated_signers_json.clone();
+        let update_mock = mock_server.mock(|when, then| {
+            when.method(Method::GET)
+                .path("/owner/repo/main/signers.json");
+            then.status(200)
+                .header("Content-Type", "application/json")
+                .body(updated_json_clone);
+        });
+
+        let signers_url = format!("{}/owner/repo/main/signers.json", mock_server.url(""));
+        let (response, _sent_metadata) = post_update_signers(
+            port,
+            &signers_url,
+            &updated_signers_json,
+            chrono::Utc::now(),
+            public_key,
+            secret_key,
+        )
+        .await?;
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body: rest_api_types::models::ErrorResponse = response.json().await?;
+        assert!(
+            body.error.starts_with("Git error:"),
+            "expected a git error, got: {}",
+            body.error
+        );
+        update_mock.assert_calls(1);
+
+        assert!(project_dir.exists(), "the project dir must be kept");
+        assert_eq!(
+            tokio::fs::read(&active_signers_file).await?,
+            active_signers_before,
+            "the active signers file must be kept unchanged"
+        );
+        assert_eq!(
+            tokio::fs::read(&history_file).await?,
+            history_before,
+            "the history file must be kept unchanged"
+        );
+        assert!(
+            !project_dir.join(PENDING_SIGNERS_DIR).exists(),
+            "the pending signers dir must be removed"
+        );
+
+        server_handle.abort();
+
+        Ok(())
+    }
+
     /// When a pending signers file was activated, only a key that signed the
     /// activated file learns about it. All other keys get a 404, as for a path
     /// that never existed.

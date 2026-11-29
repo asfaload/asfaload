@@ -1260,6 +1260,103 @@ pub mod test_utils_tests {
         Ok(())
     }
 
+    /// Any key of the signers file can register the repo. Here the submitter
+    /// is only an artifact signer, and the admin group does not include it.
+    #[tokio::test]
+    async fn test_register_repo_with_artifact_signer_not_in_admin_group()
+    -> Result<(), anyhow::Error> {
+        use features_lib::AsfaloadPublicKeyTrait;
+        use httpmock::Method;
+        use rest_api_types::RegisterRepoResponse;
+        use std::collections::HashSet;
+
+        let temp_dir = TempDir::new()?;
+        let git_repo_path = temp_dir.path().join("git_repo");
+        init_git_repo(&git_repo_path)?;
+
+        let test_keys = test_helpers::TestKeys::new(3);
+        let public_key = test_keys.pub_key(0).unwrap();
+        let secret_key = test_keys.sec_key(0).unwrap();
+        let other_artifact_key = test_keys.pub_key(1).unwrap();
+        let admin_key = test_keys.pub_key(2).unwrap();
+
+        let signers_config = signers_file_types::SignersConfig::with_keys(
+            1,
+            (vec![public_key.clone(), other_artifact_key.clone()], 1),
+            Some((vec![admin_key.clone()], 1)),
+            None,
+            None,
+        )?;
+        let signers_json = serde_json::to_string_pretty(&signers_config)?;
+
+        let mock_server = httpmock::MockServer::start();
+        let signers_json_clone = signers_json.clone();
+        let mock = mock_server.mock(|when, then| {
+            when.method(Method::GET)
+                .path("/owner/repo/main/signers.json");
+            then.status(200)
+                .header("Content-Type", "application/json")
+                .body(signers_json_clone);
+        });
+        let signers_url = format!("{}/owner/repo/main/signers.json", mock_server.url(""));
+
+        let port = get_random_port().await?;
+        let config = build_test_config(&git_repo_path, port);
+        let config_clone = config.clone();
+        let server_handle = tokio::spawn(async move { run_server(&config_clone).await });
+        wait_for_server(&config, None).await?;
+
+        let (metadata, metadata_signature) =
+            crate::metadata_and_signature_for(&signers_url, &signers_json, secret_key)?;
+        let request_body = RegisterRepoRequest {
+            signers_file_url: signers_url,
+            public_key: public_key.to_base64(),
+            signature: signature_for_sha(signers_json.as_bytes(), secret_key)?,
+            metadata,
+            metadata_signature,
+        };
+        let payload_string = serde_json::to_string(&request_body)?;
+        let TestAuthHeaders {
+            timestamp,
+            nonce,
+            signature: auth_signature,
+            public_key: auth_public_key,
+        } = create_auth_headers_with_key(secret_key, &payload_string).await;
+
+        let response = reqwest::Client::new()
+            .post(format!("http://localhost:{}/v1/register_repo", port))
+            .header(HEADER_TIMESTAMP, timestamp)
+            .header(HEADER_NONCE, nonce)
+            .header(HEADER_SIGNATURE, auth_signature)
+            .header(HEADER_PUBLIC_KEY, auth_public_key)
+            .json(&request_body)
+            .send()
+            .await?;
+
+        let status = response.status();
+        let body = response.text().await?;
+        assert_eq!(status, StatusCode::OK, "unexpected response {body}");
+        let response_body: RegisterRepoResponse = serde_json::from_str(&body)?;
+        assert_eq!(
+            response_body.message,
+            "Project registered successfully. Collect signatures to activate."
+        );
+        // The submitter signed with the registration, so only the other keys
+        // are still missing.
+        let required_signers: HashSet<String> =
+            response_body.required_signers.into_iter().collect();
+        let expected_signers: HashSet<String> = [other_artifact_key, admin_key]
+            .iter()
+            .map(|k| k.to_base64())
+            .collect();
+        assert_eq!(required_signers, expected_signers);
+
+        mock.assert();
+        server_handle.abort();
+
+        Ok(())
+    }
+
     #[tokio::test]
     async fn test_register_repo_success_without_immediate_activation() -> Result<(), anyhow::Error>
     {

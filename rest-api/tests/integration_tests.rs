@@ -4206,6 +4206,95 @@ pub mod test_utils_tests {
         Ok(())
     }
 
+    /// A revocation can start while the artifact signature is pending. When the
+    /// revocation is complete, the pending artifact signatures are moved to the
+    /// revoked path, and the server rejects new artifact signatures.
+    #[tokio::test]
+    async fn test_revoke_pending_artifact_stops_signature_collection() -> Result<(), anyhow::Error>
+    {
+        use common::fs::names::{
+            pending_revocation_path_for, pending_signatures_path_for, revocation_path_for,
+            revoked_pending_signatures_path_for, signatures_path_for,
+        };
+        use features_lib::{
+            AsfaloadPublicKeyTrait, AsfaloadSecretKeyTrait, AsfaloadSignatureTrait,
+            sha512_for_content, sha512_for_file,
+        };
+        use rest_api_test_helpers::{TestSetupBuilder, send_authenticated_request_with_key};
+        use rest_api_types::RevokeFileResponse;
+
+        // No revocation group in the signers file: the revocation keys fall back
+        // to the artifact signers (3 keys, threshold 2).
+        let setup = TestSetupBuilder::new()
+            .with_keys(3)
+            .with_threshold(2)
+            .with_artifact("releases/release.txt")
+            .build()
+            .await?;
+
+        // One artifact signature out of two: the artifact signature stays pending.
+        let submitted = setup.submit_signature_and_wait(0).await?;
+        assert!(!submitted.is_complete);
+
+        let artifact_file = setup.repo_path().join(setup.artifact_path());
+        let public_key = setup.test_keys().pub_key(0).unwrap();
+        let secret_key = setup.test_keys().sec_key(0).unwrap();
+        let revocation = signers_file_types::revocation::RevocationInfo {
+            timestamp: chrono::Utc::now(),
+            subject_digest: sha512_for_file(&artifact_file)?,
+            initiator: public_key.clone(),
+        };
+        let revocation_json = serde_json::to_string_pretty(&revocation)?;
+        let revocation_hash = sha512_for_content(revocation_json.as_bytes().to_vec())?;
+        let revoke_payload = json!({
+            "file_path": setup.artifact_path(),
+            "revocation_json": revocation_json,
+            "signature": secret_key.sign(&revocation_hash)?.to_base64(),
+            "public_key": public_key.to_base64(),
+        });
+        let response = send_authenticated_request_with_key(
+            setup.client(),
+            setup.port(),
+            secret_key,
+            &revoke_payload,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let revoke_body: RevokeFileResponse = response.json().await?;
+        assert_eq!(
+            revoke_body.message,
+            "Revocation started, more signatures are necessary"
+        );
+
+        // The second revocation signature completes the revocation.
+        let pending_revocation = pending_revocation_path_for(setup.artifact_path())?
+            .to_string_lossy()
+            .to_string();
+        let submitted = setup
+            .submit_signature_for_file(&pending_revocation, 1)
+            .await?;
+        assert!(submitted.is_complete);
+
+        assert!(revocation_path_for(&artifact_file)?.exists());
+        assert!(revoked_pending_signatures_path_for(&artifact_file)?.exists());
+        assert!(!pending_signatures_path_for(&artifact_file)?.exists());
+        assert!(!signatures_path_for(&artifact_file)?.exists());
+
+        // An artifact signer that did not sign yet cannot sign anymore.
+        let err = setup
+            .submit_signature(2)
+            .await
+            .expect_err("signing a revoked pending artifact must fail");
+        let err_msg = err.to_string();
+        assert!(
+            err_msg.contains("400") && err_msg.contains("revoked"),
+            "Expected a 400 error that mentions 'revoked', got: {}",
+            err_msg
+        );
+
+        Ok(())
+    }
+
     /// Test that register-assets (checksums mode) can find signers created by register-repo.
     ///
     /// This exercises the full cross-flow path:

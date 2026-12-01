@@ -47,7 +47,7 @@ jobs:
         if: steps.check-core.outputs.core-changed == 'false' && steps.detect-changes.outputs.components == ''
         shell: bash
         run: |
-          echo "No component changes detected, and no core change either, not running tests"
+          echo "No component changes detected, and no core change either, running only the local e2e tests"
 
       - name: make test (changed components)
         if: steps.check-core.outputs.core-changed == 'false' && steps.detect-changes.outputs.components != ''
@@ -72,6 +72,14 @@ jobs:
               cd "$GITHUB_WORKSPACE" || { echo "ERROR: Failed to return to workspace"; exit 1; }
             done
           done
+
+      # The full suite already runs the local e2e tests. Without a core change,
+      # run them here, so that they run for every pull request.
+      - name: Run local e2e tests
+        if: steps.check-core.outputs.core-changed == 'false'
+        shell: bash
+        run: |
+          KEY_TYPE=asfaload make -C tests/e2e_tests test-local
 
   test-asfaload:
     name: Run core tests with asfaload keys

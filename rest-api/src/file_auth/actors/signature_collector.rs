@@ -3,7 +3,6 @@ use crate::handlers::map_to_user_error;
 use common::errors::{AggregateSignatureError, SignersFileError};
 use common::fs::names::{
     completed_path_for_pending, has_revocation_file, pending_revocation_path_for,
-    signatures_path_for,
 };
 use constants::SIGNERS_DIR;
 use features_lib::{
@@ -460,17 +459,6 @@ impl Message<RevokeFileMessage> for SignatureCollector {
             return Err(ApiError::InvalidRequestBody(format!(
                 "File not found: {}",
                 abs_path.display()
-            )));
-        }
-
-        // Spec check #3: Check file has a complete aggregate signature
-        let sig_path = signatures_path_for(&abs_path).map_err(|e| {
-            ApiError::InternalServerError(format!("Failed to compute signatures path: {}", e))
-        })?;
-        if !sig_path.exists() {
-            return Err(ApiError::FileNotFullySigned(format!(
-                "No complete signature found for {}",
-                msg.file_path.relative_path().display()
             )));
         }
 

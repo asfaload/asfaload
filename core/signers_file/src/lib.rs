@@ -139,7 +139,9 @@ where
 /// # Returns
 /// * `Ok(())` if the pending file was successfully created
 /// * `Err(SignersFileError)` if there was an error validating the JSON or writing the file
-pub fn write_valid_signers_file<P: AsRef<Path>>(
+///
+/// No submitter nor location checks: other crates use `initialize_signers_file` or `propose_signers_file`.
+pub(crate) fn write_valid_signers_file<P: AsRef<Path>>(
     dir_path_in: P,
     json_content: &str,
     metadata_json: &str,

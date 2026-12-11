@@ -6,7 +6,7 @@ use rest_api_types::errors::ApiError;
 use signatures::keys::AsfaloadPublicKeyTrait;
 use signatures::types::AsfaloadPublicKeys;
 use signers_file_types::HistoryFile;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::file_auth::actors::forge_signers_validator::{MetadataInfo, SignersInfo};
 use rest_api_types::path_validation::NormalisedPaths;
@@ -130,6 +130,7 @@ impl Message<InitialiseSignersRequest> for SignersInitialiser {
             .await?;
         let history_normalised_paths = project_normalised_paths.join(SIGNERS_HISTORY_FILE).await?;
 
+        let highest_created_dir = highest_missing_ancestor(&project_dir).await?;
         // Create the project directory (initialize_signers_file will create PENDING_SIGNERS_DIR inside it)
         tokio::fs::create_dir_all(&project_dir).await.map_err(|e| {
             tracing::error!(
@@ -255,15 +256,16 @@ impl Message<InitialiseSignersRequest> for SignersInitialiser {
         }
         .await;
 
-        if result.is_err()
-            && let Err(e) = tokio::fs::remove_dir_all(&project_dir).await
-        {
-            tracing::error!(
-                request_id = %request_id,
-                error = %e,
-                path = %project_dir.display(),
-                "Failed to remove project directory after failed initialisation"
-            );
+        if result.is_err() {
+            if let Err(e) = tokio::fs::remove_dir_all(&project_dir).await {
+                tracing::error!(
+                    request_id = %request_id,
+                    error = %e,
+                    path = %project_dir.display(),
+                    "Failed to remove project directory after failed initialisation"
+                );
+            }
+            remove_empty_parents(&project_dir, &highest_created_dir).await;
         }
 
         result
@@ -410,6 +412,32 @@ impl Message<ProposeSignersRequest> for SignersInitialiser {
             signers_file_path,
             request_id: msg.request_id,
         })
+    }
+}
+
+/// The topmost missing directory among `dir` and its ancestors.
+async fn highest_missing_ancestor(dir: &Path) -> std::io::Result<PathBuf> {
+    let mut highest_missing = dir.to_path_buf();
+    for ancestor in dir.ancestors().skip(1) {
+        if tokio::fs::try_exists(ancestor).await? {
+            break;
+        }
+        highest_missing = ancestor.to_path_buf();
+    }
+    Ok(highest_missing)
+}
+
+/// Remove empty parents of `project_dir` up to `highest_created_dir`.
+/// Non-empty ones can hold files of another project.
+async fn remove_empty_parents(project_dir: &Path, highest_created_dir: &Path) {
+    for parent in project_dir
+        .ancestors()
+        .skip(1)
+        .take_while(|ancestor| ancestor.starts_with(highest_created_dir))
+    {
+        if tokio::fs::remove_dir(parent).await.is_err() {
+            break;
+        }
     }
 }
 
@@ -691,6 +719,77 @@ mod tests {
                 },
                 _ => panic!("Expected HandlerError for existing directory"),
             },
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_signers_initialiser_nested_refusal_removes_created_parents() -> Result<()> {
+        let temp = tempfile::TempDir::new().unwrap();
+        let git_path = temp.path().to_path_buf();
+
+        let parent_project_dir = git_path.join("github.com/test");
+        tokio::fs::create_dir_all(parent_project_dir.join(SIGNERS_DIR)).await?;
+
+        let test_keys = test_helpers::TestKeys::new(1);
+        let public_key = test_keys.pub_key(0).unwrap().clone();
+        let config = SignersConfig::with_artifact_signers_only(1, (vec![public_key], 1)).unwrap();
+        let project_path =
+            get_project_normalised_paths(&git_path, "github.com/test/sub/repo").await?;
+        let request = build_test_init_request(
+            project_path,
+            &config,
+            &test_keys,
+            git_path.clone(),
+            "test-nested-001",
+        );
+
+        let actor_ref = SignersInitialiser::spawn(());
+        let result = actor_ref.ask(request).await;
+
+        match result {
+            Err(kameo::error::SendError::HandlerError(ApiError::SignersFileError(
+                common::errors::SignersFileError::InitialisationError(msg),
+            ))) => {
+                assert!(msg.contains("inside another project"), "{msg}");
+            }
+            Err(e) => panic!("Expected SignersFileError but got {}", e),
+            Ok(_) => panic!("Expected SignersFileError, got ok value"),
+        }
+        assert!(!parent_project_dir.join("sub").exists());
+        assert!(parent_project_dir.join(SIGNERS_DIR).exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_remove_empty_parents_keeps_non_empty_dirs() -> Result<()> {
+        let temp = tempfile::TempDir::new().unwrap();
+        let highest_created_dir = temp.path().join("a");
+        let project_dir = highest_created_dir.join("b").join("c");
+        tokio::fs::create_dir_all(&project_dir).await?;
+        // Written by another project after the creation of the directories
+        tokio::fs::write(highest_created_dir.join("release.bin"), "data").await?;
+        tokio::fs::remove_dir(&project_dir).await?;
+
+        remove_empty_parents(&project_dir, &highest_created_dir).await;
+
+        assert!(!highest_created_dir.join("b").exists());
+        assert!(highest_created_dir.join("release.bin").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_highest_missing_ancestor() -> Result<()> {
+        let temp = tempfile::TempDir::new().unwrap();
+        let existing = temp.path().join("a");
+        tokio::fs::create_dir_all(&existing).await?;
+
+        let cases = [
+            (existing.join("b").join("c"), existing.join("b")),
+            (existing.join("b"), existing.join("b")),
+        ];
+        for (dir, expected) in cases {
+            assert_eq!(highest_missing_ancestor(&dir).await?, expected, "{dir:?}");
         }
         Ok(())
     }

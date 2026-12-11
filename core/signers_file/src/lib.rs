@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod nested_project_tests;
+#[cfg(test)]
 mod validate_history_rotation_tests;
 
 use aggregate_signature::{AggregateSignature, CompleteSignature, SignatureWithState};
@@ -7,7 +9,7 @@ use common::{
     errors::{AggregateSignatureError, SignersChainError, SignersFileError},
     fs::{
         names::{
-            find_global_signers_for, history_file_path_for, metadata_path_for,
+            find_global_signers_for, history_file_path_for, is_inside_project, metadata_path_for,
             metadata_signatures_path_for, pending_signatures_path_for, signatures_path_for,
         },
         open_new_file,
@@ -226,6 +228,19 @@ pub fn initialize_signers_file<P: AsRef<Path>>(
     {
         return Err(SignersFileError::InitialisationError(format!(
             "Cannot initialise a signers dir in a directory with an existing signers dir: {}",
+            dir_path_in.as_ref().to_string_lossy(),
+        )));
+    }
+    // Nested projects are refused
+    // If we ever want to enable nested signers files, look at
+    // https://github.com/asfaload/asfaload/issues/394
+    // Also note that finding a signers file in a parent is not straight-forward because if we look
+    // exactly at an update activation time, the file might not be present because the previous
+    // version was deleted, but the new one was not yet moved in place. Making the activation
+    // atomic was not investigated as nested projects might never be needed.
+    if is_inside_project(dir_path_in.as_ref()) {
+        return Err(SignersFileError::InitialisationError(format!(
+            "Cannot initialise a signers dir inside another project: {}",
             dir_path_in.as_ref().to_string_lossy(),
         )));
     }

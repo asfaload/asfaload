@@ -899,6 +899,201 @@ pub mod tests {
 
         Ok(())
     }
+
+    /// Serves on 127.0.0.3: with forge-url test-utils, 127.0.0.1 and localhost are github hosts.
+    struct LocalFileServer {
+        origin: String,
+        files: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    impl LocalFileServer {
+        async fn start() -> anyhow::Result<Self> {
+            let files: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+                Default::default();
+            let served_files = files.clone();
+            let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+                let body = served_files.lock().unwrap().get(uri.path()).cloned();
+                async move { body.ok_or(StatusCode::NOT_FOUND) }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.3:0").await?;
+            let origin = format!("http://{}", listener.local_addr()?);
+            let handle = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            Ok(Self {
+                origin,
+                files,
+                handle,
+            })
+        }
+
+        fn serve(&self, url_path: &str, body: String) -> String {
+            self.files
+                .lock()
+                .unwrap()
+                .insert(url_path.to_string(), body);
+            format!("{}{}", self.origin, url_path)
+        }
+    }
+
+    impl Drop for LocalFileServer {
+        fn drop(&mut self) {
+            self.handle.abort();
+        }
+    }
+
+    /// Serve a signers file of `key_index` at `url_path` and register it with that key.
+    async fn register_fileserver_signers(
+        file_server: &LocalFileServer,
+        url_path: &str,
+        port: u16,
+        test_keys: &test_helpers::TestKeys,
+        key_index: usize,
+    ) -> anyhow::Result<reqwest::Response> {
+        use features_lib::AsfaloadPublicKeyTrait;
+        use rest_api_types::RegisterRepoRequest;
+
+        let public_key = test_keys.pub_key(key_index).unwrap();
+        let secret_key = test_keys.sec_key(key_index).unwrap();
+        let signers_config = signers_file_types::SignersConfig::with_artifact_signers_only(
+            1,
+            (vec![public_key.clone()], 1),
+        )?;
+        let signers_json = serde_json::to_string_pretty(&signers_config)?;
+        let signers_url = file_server.serve(url_path, signers_json.clone());
+
+        let (metadata, metadata_signature) =
+            crate::metadata_and_signature_for(&signers_url, &signers_json, secret_key)?;
+        let request_body = RegisterRepoRequest {
+            signers_file_url: signers_url,
+            public_key: public_key.to_base64(),
+            signature: signature_for_sha(signers_json.as_bytes(), secret_key)?,
+            metadata,
+            metadata_signature,
+        };
+        let payload_string = serde_json::to_string(&request_body)?;
+        let auth = create_auth_headers_with_key(secret_key, &payload_string).await;
+
+        Ok(reqwest::Client::new()
+            .post(format!("http://localhost:{}/v1/register_repo", port))
+            .header(HEADER_TIMESTAMP, auth.timestamp)
+            .header(HEADER_NONCE, auth.nonce)
+            .header(HEADER_SIGNATURE, auth.signature)
+            .header(HEADER_PUBLIC_KEY, auth.public_key)
+            .json(&request_body)
+            .send()
+            .await?)
+    }
+
+    /// Paths of all files committed in the git repository.
+    fn committed_files(git_repo_path: &std::path::Path) -> anyhow::Result<String> {
+        let output = std::process::Command::new("git")
+            .args(["log", "--all", "--name-only", "--format="])
+            .current_dir(git_repo_path)
+            .output()?;
+        Ok(String::from_utf8(output.stdout)?)
+    }
+
+    // On a file server, a project can be registered at any depth.
+    #[tokio::test]
+    async fn test_register_repo_refuses_nested_project() -> Result<(), anyhow::Error> {
+        use constants::SIGNERS_DIR;
+        use rest_api_types::RegisterRepoResponse;
+
+        let temp_dir = TempDir::new()?;
+        let git_repo_path = temp_dir.path().join("git_repo");
+        init_git_repo(&git_repo_path)?;
+        let file_server = LocalFileServer::start().await?;
+        let test_keys = test_helpers::TestKeys::new(2);
+
+        let port = get_random_port().await?;
+        let config = build_test_config(&git_repo_path, port);
+        let config_clone = config.clone();
+        let server_handle = tokio::spawn(async move { run_server(&config_clone).await });
+        wait_for_server(&config, None).await?;
+
+        let response =
+            register_fileserver_signers(&file_server, "/tool/signers.json", port, &test_keys, 0)
+                .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let parent_project_id = response.json::<RegisterRepoResponse>().await?.project_id;
+        let parent_project_dir = git_repo_path.join(&parent_project_id);
+        assert!(parent_project_dir.join(SIGNERS_DIR).exists());
+
+        let response = register_fileserver_signers(
+            &file_server,
+            "/tool/sub/v2/signers.json",
+            port,
+            &test_keys,
+            1,
+        )
+        .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response_body: serde_json::Value = response.json().await?;
+        let error = response_body["error"].as_str().unwrap_or_default();
+        assert!(error.contains("inside another project"), "{response_body}");
+
+        assert!(!parent_project_dir.join("sub").exists());
+        let nested_path = format!("{}/sub", parent_project_id);
+        assert!(!committed_files(&git_repo_path)?.contains(&nested_path));
+
+        server_handle.abort();
+        Ok(())
+    }
+
+    // Refused only because the project dir already exists.
+    #[tokio::test]
+    async fn test_register_repo_refuses_project_above_existing_project() -> Result<(), anyhow::Error>
+    {
+        use constants::{PENDING_SIGNERS_DIR, SIGNERS_DIR};
+        use rest_api_types::RegisterRepoResponse;
+
+        let temp_dir = TempDir::new()?;
+        let git_repo_path = temp_dir.path().join("git_repo");
+        init_git_repo(&git_repo_path)?;
+        let file_server = LocalFileServer::start().await?;
+        let test_keys = test_helpers::TestKeys::new(2);
+
+        let port = get_random_port().await?;
+        let config = build_test_config(&git_repo_path, port);
+        let config_clone = config.clone();
+        let server_handle = tokio::spawn(async move { run_server(&config_clone).await });
+        wait_for_server(&config, None).await?;
+
+        let response = register_fileserver_signers(
+            &file_server,
+            "/tool/sub/signers.json",
+            port,
+            &test_keys,
+            0,
+        )
+        .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let child_project_id = response.json::<RegisterRepoResponse>().await?.project_id;
+
+        let response =
+            register_fileserver_signers(&file_server, "/tool/signers.json", port, &test_keys, 1)
+                .await?;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let parent_project_dir = git_repo_path
+            .join(&child_project_id)
+            .parent()
+            .expect("the child project dir has a parent")
+            .to_path_buf();
+        assert!(!parent_project_dir.join(PENDING_SIGNERS_DIR).exists());
+        assert!(!parent_project_dir.join(SIGNERS_DIR).exists());
+        assert!(
+            git_repo_path
+                .join(&child_project_id)
+                .join(SIGNERS_DIR)
+                .exists()
+        );
+
+        server_handle.abort();
+        Ok(())
+    }
 }
 
 #[cfg(all(test, feature = "test-utils"))]

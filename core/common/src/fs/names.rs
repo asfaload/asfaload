@@ -204,6 +204,23 @@ pub fn history_file_path_for<P: AsRef<Path>>(signers_dir: P) -> PathBuf {
     parent.join(SIGNERS_HISTORY_FILE)
 }
 
+/// Returns true if a directory above `dir` is a project directory.
+pub fn is_inside_project<P: AsRef<Path>>(dir: P) -> bool {
+    // Fail secure: an unknown state counts as a project.
+    let marker_present = |marker: PathBuf| marker.try_exists().unwrap_or(true);
+    dir.as_ref()
+        .ancestors()
+        .skip(1)
+        // The last ancestor of a relative path is the empty path, which joins
+        // as a path relative to the current directory.
+        .filter(|ancestor| !ancestor.as_os_str().is_empty())
+        .any(|ancestor| {
+            marker_present(ancestor.join(SIGNERS_DIR))
+                || marker_present(ancestor.join(PENDING_SIGNERS_DIR))
+                || marker_present(ancestor.join(SIGNERS_HISTORY_FILE))
+        })
+}
+
 /// Get the metadata file path for a given file.
 /// Appends the metadata suffix to the file path, e.g. `index.json` -> `index.json.metadata.json`.
 pub fn metadata_path_for<P: AsRef<Path>>(path_in: P) -> std::io::Result<PathBuf> {
@@ -452,6 +469,68 @@ mod asfaload_index_tests {
                 "unexpected result for path {input:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_is_inside_project() -> Result<()> {
+        let markers: [(&str, bool); 3] = [
+            (SIGNERS_DIR, true),
+            (PENDING_SIGNERS_DIR, true),
+            (SIGNERS_HISTORY_FILE, false),
+        ];
+        for (marker, is_dir) in markers {
+            let temp_dir = TempDir::new()?;
+            let parent = temp_dir.path().join("tool");
+            let nested = parent.join("sub").join("v2");
+            fs::create_dir_all(&nested)?;
+            assert!(!is_inside_project(&nested), "no marker, {marker}");
+
+            // The marker in the directory itself is not considered
+            let own_marker = nested.join(marker);
+            if is_dir {
+                fs::create_dir(&own_marker)?;
+            } else {
+                fs::write(&own_marker, "{}")?;
+            }
+            assert!(!is_inside_project(&nested), "own marker, {marker}");
+
+            // The marker in an ancestor directory is found
+            let parent_marker = parent.join(marker);
+            if is_dir {
+                fs::create_dir(&parent_marker)?;
+            } else {
+                fs::write(&parent_marker, "{}")?;
+            }
+            assert!(is_inside_project(&nested), "parent marker, {marker}");
+            assert!(
+                !is_inside_project(&parent),
+                "marker of parent itself, {marker}"
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_is_inside_project_when_marker_cannot_be_checked() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp_dir = TempDir::new()?;
+        let parent = temp_dir.path().join("tool");
+        let nested = parent.join("sub");
+        fs::create_dir_all(&nested)?;
+
+        // Without search permission, the markers cannot be checked.
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o000))?;
+        let check_is_possible = parent.join(SIGNERS_DIR).try_exists().is_ok();
+        let result = is_inside_project(&nested);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755))?;
+
+        // Root ignores permissions.
+        if !check_is_possible {
+            assert!(result, "an unknown marker state must count as a project");
+        }
+        Ok(())
     }
 
     #[test]

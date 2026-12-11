@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod nested_project_tests;
+#[cfg(test)]
 mod validate_history_rotation_tests;
 
 use aggregate_signature::{AggregateSignature, CompleteSignature, SignatureWithState};
@@ -7,7 +9,7 @@ use common::{
     errors::{AggregateSignatureError, SignersChainError, SignersFileError},
     fs::{
         names::{
-            find_global_signers_for, history_file_path_for, metadata_path_for,
+            history_file_path_for, is_inside_project, metadata_path_for,
             metadata_signatures_path_for, pending_signatures_path_for, signatures_path_for,
         },
         open_new_file,
@@ -137,7 +139,9 @@ where
 /// # Returns
 /// * `Ok(())` if the pending file was successfully created
 /// * `Err(SignersFileError)` if there was an error validating the JSON or writing the file
-pub fn write_valid_signers_file<P: AsRef<Path>>(
+///
+/// No submitter nor location checks: other crates use `initialize_signers_file` or `propose_signers_file`.
+pub(crate) fn write_valid_signers_file<P: AsRef<Path>>(
     dir_path_in: P,
     json_content: &str,
     metadata_json: &str,
@@ -229,6 +233,19 @@ pub fn initialize_signers_file<P: AsRef<Path>>(
             dir_path_in.as_ref().to_string_lossy(),
         )));
     }
+    // Nested projects are refused
+    // If we ever want to enable nested signers files, look at
+    // https://github.com/asfaload/asfaload/issues/394
+    // Also note that finding a signers file in a parent is not straight-forward because if we look
+    // exactly at an update activation time, the file might not be present because the previous
+    // version was deleted, but the new one was not yet moved in place. Making the activation
+    // atomic was not investigated as nested projects might never be needed.
+    if is_inside_project(dir_path_in.as_ref()) {
+        return Err(SignersFileError::InitialisationError(format!(
+            "Cannot initialise a signers dir inside another project: {}",
+            dir_path_in.as_ref().to_string_lossy(),
+        )));
+    }
     let signers_config: SignersConfig = parse_signers_config(json_content)?;
     is_valid_signer_for_signer_init(pubkey, &signers_config)?;
     write_valid_signers_file(dir_path_in.as_ref(), json_content, metadata_json_content)
@@ -241,7 +258,7 @@ pub fn initialize_signers_file<P: AsRef<Path>>(
 /// Signing happens separately via sign-pending.
 ///
 /// # Arguments
-/// * `dir_path` - The directory where the pending signers file should be placed
+/// * `dir_path` - The project directory, which must contain the active signers file
 /// * `json_content` - The JSON content of the new signers configuration
 /// * `metadata` - The metadata for the signers configuration
 ///
@@ -254,15 +271,8 @@ pub fn propose_signers_file<P: AsRef<Path>>(
     metadata_json: &str,
     pubkey: &AsfaloadPublicKeys,
 ) -> Result<(), SignersFileError> {
-    // Determine the path to the active signers file
-    let active_signers_file = find_global_signers_for(dir_path.as_ref()).map_err(|e| {
-        SignersFileError::InitialisationError(format!(
-            "Active signers file not found for {}: {}",
-            dir_path.as_ref().to_string_lossy(),
-            e
-        ))
-    })?;
-
+    // Not taken from a parent dir, as that would create a nested project.
+    let active_signers_file = dir_path.as_ref().join(SIGNERS_DIR).join(SIGNERS_FILE);
     // Check if the active signers file exists
     if !active_signers_file.exists() {
         return Err(SignersFileError::InitialisationError(format!(
@@ -3193,11 +3203,13 @@ mod tests {
         Ok(())
     }
 
+    // Once activated, it would be a nested project.
     #[test]
-    fn test_propose_signers_file_for_nested_directory() -> Result<()> {
+    fn test_propose_signers_file_for_nested_directory_fails() -> Result<()> {
         let temp_dir = TempDir::new()?;
         let root_dir = temp_dir.path();
         let nested_dir = root_dir.join("nested");
+        fs::create_dir_all(&nested_dir)?;
         let test_keys = TestKeys::new(4);
 
         // Create active signers with admin keys in nested directory
@@ -3207,24 +3219,21 @@ mod tests {
         let proposal_content = create_test_proposal(&test_keys);
 
         // Propose the new signers file; key2 is the admin key
-        propose_signers_file(
+        let result = propose_signers_file(
             &nested_dir,
             &proposal_content,
             &test_metadata_json(),
             test_keys.pub_key(2).unwrap(),
-        )?;
+        );
 
-        // Verify the pending file was created in the nested directory
-        // File is pending as old signers did not sign the update
-        let pending_file_path =
-            nested_dir.join(format!("{}/{}", PENDING_SIGNERS_DIR, SIGNERS_FILE));
-        assert!(pending_file_path.exists());
-
-        // Verify the content
-        let content = fs::read_to_string(&pending_file_path)?;
-        let _config: SignersConfig = parse_signers_config(&content)?;
-
-        assert_metadata_file_valid(&nested_dir, false);
+        match result {
+            Err(SignersFileError::InitialisationError(msg)) => {
+                assert!(msg.contains("Active signers file does not exist"), "{msg}");
+            }
+            Err(e) => panic!("Expected InitialisationError but got {}", e),
+            Ok(_) => panic!("Expected InitialisationError, got ok value"),
+        }
+        assert!(!nested_dir.join(PENDING_SIGNERS_DIR).exists());
         Ok(())
     }
 

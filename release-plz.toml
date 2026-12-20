@@ -7,6 +7,25 @@ git_release_name = "asfaload-v{{ version }}"
 git_tag_enable = false
 git_release_enable = false
 changelog_update = false
+# The client-cli changelog includes all crates, so the release PR shows
+# only client-cli.
+pr_body = """
+{%- for release in releases %}{% if release.package == "client-cli" -%}
+## 🤖 New release v{{ release.next_version }}
+
+`v{{ release.previous_version }}` → `v{{ release.next_version }}`, with the `asfaload-cli` and `rest-api` binaries.
+All workspace crates move to the same version.
+{% if release.changelog %}
+<details><summary><i><b>Changelog</b></i></summary>
+
+{{ release.changelog }}
+</details>
+{% endif %}
+{%- endif %}{% endfor %}
+
+---
+This PR was generated with [release-plz](https://github.com/release-plz/release-plz/).
+"""
 
 [[package]]
 name = "client-cli"

@@ -7,6 +7,8 @@ git_release_name = "asfaload-v{{ version }}"
 git_tag_enable = false
 git_release_enable = false
 changelog_update = false
+# The crates are internal and not on crates.io.
+semver_check = false
 # The client-cli changelog includes all crates, so the release PR shows
 # only client-cli.
 pr_body = """

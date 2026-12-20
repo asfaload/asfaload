@@ -1,0 +1,75 @@
+name: Build executables
+
+on:
+  # Manual trigger, to validate the cross builds without a release.
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to build
+        type: string
+        required: true
+
+env:
+  RUST_BACKTRACE: 1
+
+jobs:
+  build:
+    name: Build - ${{ matrix.platform.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          # `server: true` also builds rest-api for the target.
+          - name: windows-x64
+            target: x86_64-pc-windows-msvc
+            runs-on: windows-latest
+            extension: .exe
+            server: false
+          - name: apple-arm64
+            target: aarch64-apple-darwin
+            runs-on: macos-latest
+            server: false
+          - name: FreeBSD-x64
+            target: x86_64-unknown-freebsd
+            runs-on: ubuntu-latest
+            server: false
+          # For Linux we only build statically linked executables.
+          - name: linux-x64-musl
+            target: x86_64-unknown-linux-musl
+            runs-on: ubuntu-latest
+            server: true
+          - name: linux-arm64-musl
+            target: aarch64-unknown-linux-musl
+            runs-on: ubuntu-latest
+            server: true
+          - name: linux-armv7-musl
+            target: armv7-unknown-linux-musleabi
+            runs-on: ubuntu-latest
+            server: false
+
+    runs-on: ${{ matrix.platform.runs-on }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Build binaries
+        uses: houseabsolute/actions-rust-cross@v1
+        with:
+          command: build
+          target: ${{ matrix.platform.target }}
+          args: >-
+            --locked --release --package client-cli
+            ${{ matrix.platform.server && '--package rest-api' || '' }}
+          strip: true
+
+      - name: Make artifact available
+        uses: actions/upload-artifact@v7
+        with:
+          name: asfaload-${{ matrix.platform.target }}
+          if-no-files-found: error
+          path: |
+            target/${{ matrix.platform.target }}/release/asfaload-cli${{ matrix.platform.extension }}
+            ${{ matrix.platform.server && format('target/{0}/release/rest-api', matrix.platform.target) || '' }}

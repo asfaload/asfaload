@@ -28,7 +28,7 @@ jobs:
             server: false
           - name: apple-arm64
             target: aarch64-apple-darwin
-            runs-on: macos-latest
+            runs-on: avrea-macos-27-8-vcpu
             server: false
           - name: FreeBSD-x64
             target: x86_64-unknown-freebsd

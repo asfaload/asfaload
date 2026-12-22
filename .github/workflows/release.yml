@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - master
+
+jobs:
+  # Creates the tag and the draft GitHub release when the version in
+  # Cargo.toml has no tag yet, i.e. after the release PR is merged.
+  release-plz-release:
+    name: Release-plz release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+      - name: Run release-plz
+        id: release-plz
+        uses: release-plz/action@v0.5
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Only client-cli creates the tag of the release.
+      - name: Get release tag
+        id: tag
+        env:
+          RELEASES: ${{ steps.release-plz.outputs.releases }}
+        run: |
+          tag=$(echo "${RELEASES:-[]}" | jq -r '.[] | select(.package_name == "client-cli") | .tag')
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  # Opens or updates the release PR.
+  release-plz-pr:
+    name: Release-plz PR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+      - name: Run release-plz
+        uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build:
+    needs: release-plz-release
+    if: ${{ needs.release-plz-release.outputs.tag != '' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ needs.release-plz-release.outputs.tag }}
+
+  publish:
+    name: Publish release
+    runs-on: ubuntu-latest
+    needs: [release-plz-release, build]
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.release-plz-release.outputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Download built artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: ./artifacts
+      - name: Generate release artifacts
+        run: |
+          set -euxo pipefail
+          cd ./artifacts
+          mkdir release pkg
+          # One archive per binary: <binary>-<target>.tar.gz, or .zip on Windows.
+          for dir in asfaload-*; do
+            target=${dir#asfaload-}
+            for bin in "$dir"/*; do
+              file=$(basename "$bin")
+              name="${file%.exe}-$target"
+              mkdir "pkg/$name"
+              cp "$bin" ../client-cli/LICENSE "pkg/$name/"
+              chmod +x "pkg/$name/$file"
+              if [[ $target =~ windows ]]; then
+                (cd pkg && zip -r "../release/$name.zip" "$name")
+              else
+                tar zcvf "release/$name.tar.gz" -C pkg "$name"
+              fi
+            done
+          done
+      - name: Generate checksums
+        run: |
+          cd ./artifacts/release
+          sha256sum * | tee checksums.txt
+      - name: Upload artifacts to draft release
+        run: gh release upload "$TAG" ./artifacts/release/* --repo "$GITHUB_REPOSITORY"
+      - name: Make release visible
+        run: gh release edit "$TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"

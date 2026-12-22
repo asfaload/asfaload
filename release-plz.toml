@@ -1,0 +1,133 @@
+[workspace]
+# Versions come from git tags, not from the crates.io registry.
+git_only = true
+release = false
+git_tag_name = "v{{ version }}"
+git_release_name = "asfaload-v{{ version }}"
+git_tag_enable = false
+git_release_enable = false
+changelog_update = false
+# The crates are internal and not on crates.io.
+semver_check = false
+# The client-cli changelog includes all crates, so the release PR shows
+# only client-cli.
+pr_body = """
+{%- for release in releases %}{% if release.package == "client-cli" -%}
+## 🤖 New release v{{ release.next_version }}
+
+`v{{ release.previous_version }}` → `v{{ release.next_version }}`, with the `asfaload-cli` and `rest-api` binaries.
+All workspace crates move to the same version.
+{% if release.changelog %}
+<details><summary><i><b>Changelog</b></i></summary>
+
+{{ release.changelog }}
+</details>
+{% endif %}
+{%- endif %}{% endfor %}
+
+---
+This PR was generated with [release-plz](https://github.com/release-plz/release-plz/).
+"""
+
+[[package]]
+name = "client-cli"
+release = true
+version_group = "asfaload"
+git_tag_enable = true
+git_release_enable = true
+# The release stays a draft until the binaries are uploaded.
+git_release_draft = true
+changelog_update = true
+changelog_path = "./CHANGELOG.md"
+changelog_include = [
+  "admin-lib",
+  "aggregate_signature",
+  "client-lib",
+  "common",
+  "constants",
+  "features_lib",
+  "forge-release",
+  "forge-url",
+  "index-verification",
+  "rest-api",
+  "rest_api_auth",
+  "rest_api_types",
+  "signatures",
+  "signers_file",
+  "signers_file_types",
+]
+
+[[package]]
+name = "rest-api"
+release = true
+version_group = "asfaload"
+
+[[package]]
+name = "admin-lib"
+release = true
+version_group = "asfaload"
+
+[[package]]
+name = "aggregate_signature"
+release = true
+version_group = "asfaload"
+
+[[package]]
+name = "client-lib"
+release = true
+version_group = "asfaload"
+
+[[package]]
+name = "common"
+release = true
+version_group = "asfaload"
+
+[[package]]
+name = "constants"
+release = true
+version_group = "asfaload"
+
+[[package]]
+name = "features_lib"
+release = true
+version_group = "asfaload"
+
+[[package]]
+name = "forge-release"
+release = true
+version_group = "asfaload"
+
+[[package]]
+name = "forge-url"
+release = true
+version_group = "asfaload"
+
+[[package]]
+name = "index-verification"
+release = true
+version_group = "asfaload"
+
+[[package]]
+name = "rest_api_auth"
+release = true
+version_group = "asfaload"
+
+[[package]]
+name = "rest_api_types"
+release = true
+version_group = "asfaload"
+
+[[package]]
+name = "signatures"
+release = true
+version_group = "asfaload"
+
+[[package]]
+name = "signers_file"
+release = true
+version_group = "asfaload"
+
+[[package]]
+name = "signers_file_types"
+release = true
+version_group = "asfaload"

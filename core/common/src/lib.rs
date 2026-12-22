@@ -267,6 +267,7 @@ pub fn determine_file_type<P: AsRef<Path>>(file_path: P) -> Result<FileType, std
 // This represents a file signed by our multisig approach.
 // The digest is an Option, to be filled lazily
 // We use a marker type indicating the kind of file it is.
+// // trigger a release
 #[derive(Clone)]
 pub struct SignedFile<T> {
     pub location: String,

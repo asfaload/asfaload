@@ -1,6 +1,6 @@
 [package]
 name = "client-cli"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 [[bin]]
@@ -23,7 +23,7 @@ serde_json = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
 admin-lib = { path = "../admin-lib" }
-signatures = { version = "0.1.0", path = "../core/signatures" }
+signatures = { version = "0.1.1", path = "../core/signatures" }
 common = { path = "../core/common/" }
 signers_file_types = { path = "../core/signers_file_types" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs"] }

@@ -16,7 +16,7 @@ anstyle = "1"
 clap = { version = "4.5.53", features = ["derive", "env"] }
 thiserror = "2.0"
 anyhow = "1.0"
-rpassword = "7.4.0"
+rpassword = "8.0.0"
 features_lib = { path = "../core/features_lib/" }
 zxcvbn = "3.1.0"
 serde_json = "1.0"

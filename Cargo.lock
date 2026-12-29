@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "admin-lib"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "chrono",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "aggregate_signature"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -619,7 +619,7 @@ checksum = "3a822ea5bc7590f9d40f1ba12c0dc3c2760f3482c6984db1573ad11031420831"
 
 [[package]]
 name = "client-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "admin-lib",
  "anstream 0.6.21",
@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "client-lib"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "common"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "constants"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "convert_case"
@@ -1360,7 +1360,7 @@ checksum = "37909eebbb50d72f9059c3b6d82c0463f2ff062c9e95845c43a6c9c0355411be"
 
 [[package]]
 name = "features_lib"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aggregate_signature",
  "anyhow",
@@ -1418,7 +1418,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "forge-release"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "common",
@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "forge-url"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "constants",
  "thiserror 2.0.18",
@@ -2017,7 +2017,7 @@ dependencies = [
 
 [[package]]
 name = "index-verification"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "features_lib",
@@ -2920,7 +2920,7 @@ dependencies = [
 
 [[package]]
 name = "rest-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aggregate_signature",
  "anyhow",
@@ -2966,7 +2966,7 @@ dependencies = [
 
 [[package]]
 name = "rest_api_auth"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "common",
@@ -3001,7 +3001,7 @@ dependencies = [
 
 [[package]]
 name = "rest_api_types"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -3438,7 +3438,7 @@ dependencies = [
 
 [[package]]
 name = "signatures"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3458,7 +3458,7 @@ dependencies = [
 
 [[package]]
 name = "signers_file"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aggregate_signature",
  "anyhow",
@@ -3477,7 +3477,7 @@ dependencies = [
 
 [[package]]
 name = "signers_file_types"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "chrono",
